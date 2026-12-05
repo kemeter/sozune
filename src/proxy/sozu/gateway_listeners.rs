@@ -260,6 +260,8 @@ fn open_tcp(
         sni_preread_timeout: None,
         sni_preread_max_bytes: None,
         idle_timeout: None,
+        max_connections: None,
+        max_connections_per_ip: None,
     };
     // The worker thread stops when its listener is closed; nothing joins it.
     let (channel, _worker, forwarder) = spawn_tcp_worker(&config, gateway.settings)?;

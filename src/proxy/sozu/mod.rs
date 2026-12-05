@@ -11,6 +11,10 @@ use crate::middleware::ip_allow_list::IpAllowList;
 use crate::middleware::rate_limit::{RateLimitResult, RateLimiter};
 use crate::middleware::{self, MiddlewareState};
 use crate::model::{Backend, Entrypoint, HeaderConfig, HeaderDirection, LoadBalancer, Protocol};
+use crate::proxy::admission::{
+    ConnectionLimits, LogThrottle, SharedLogThrottle, connect_loopback, held_back_suffix,
+    pause_after_accept_error, throttled, worker_sessions,
+};
 use crate::proxy::backend::ProxyInputs;
 use crate::proxy::health::{UnhealthyMap, probe_key};
 use crate::proxy::metrics_snapshot;
@@ -43,7 +47,7 @@ use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::Duration;
 use tokio::io::copy_bidirectional;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
@@ -246,6 +250,8 @@ struct TcpForwarderSpec {
     routed: watch::Receiver<bool>,
     /// How long connections wait in the backlog for a first route.
     startup_hold: Duration,
+    /// How many connections it carries at once, in all and per source.
+    limits: ConnectionLimits,
 }
 
 /// How long a static TCP listener holds its first connections while the
@@ -318,18 +324,33 @@ async fn serve_tcp_forwarder(spec: TcpForwarderSpec, listener: &TcpListener) {
         "TCP forwarder `{}` listening on 0.0.0.0:{} → 127.0.0.1:{}",
         spec.name, spec.public_port, spec.loopback_port
     );
-    let loopback = (Ipv4Addr::LOCALHOST, spec.loopback_port);
+    let loopback_port = spec.loopback_port;
 
     // The port is bound, so clients connect and wait in the backlog.
     let mut routed = spec.routed;
     let _ = tokio::time::timeout(spec.startup_hold, routed.wait_for(|served| *served)).await;
     let mut warned_unrouted = false;
 
+    let mut accept_errors = LogThrottle::default();
+    let mut over_share = LogThrottle::default();
+    let connect_errors: SharedLogThrottle = Default::default();
+
     loop {
+        // Once every slot is taken, new connections wait in the backlog
+        // rather than in descriptors of ours.
+        let slot = spec.limits.slot().await;
         let (inbound, peer) = match listener.accept().await {
             Ok(v) => v,
             Err(e) => {
-                error!("TCP forwarder `{}` accept error: {}", spec.name, e);
+                if let Some(held_back) = accept_errors.allow() {
+                    error!(
+                        "TCP forwarder `{}` accept error: {}{}",
+                        spec.name,
+                        e,
+                        held_back_suffix(held_back)
+                    );
+                }
+                pause_after_accept_error(&e).await;
                 continue;
             }
         };
@@ -373,16 +394,35 @@ async fn serve_tcp_forwarder(spec: TcpForwarderSpec, listener: &TcpListener) {
             }
             continue;
         }
+        let Some(admitted) = spec.limits.admit(peer.ip()) else {
+            if let Some(held_back) = over_share.allow() {
+                warn!(
+                    "TCP forwarder `{}` refused a connection from {}: it holds its share of connections open{}",
+                    spec.name,
+                    peer.ip(),
+                    held_back_suffix(held_back)
+                );
+            }
+            continue;
+        };
         let name = spec.name.clone();
+        let connect_errors = Arc::clone(&connect_errors);
         tokio::spawn(async move {
+            // Both are given back when the connection ends.
+            let _slot = slot;
+            let _admitted = admitted;
             let mut inbound = inbound;
-            let mut outbound = match TcpStream::connect(loopback).await {
+            let mut outbound = match connect_loopback(loopback_port).await {
                 Ok(s) => s,
                 Err(e) => {
-                    error!(
-                        "TCP forwarder `{}` could not reach loopback worker: {}",
-                        name, e
-                    );
+                    if let Some(held_back) = throttled(&connect_errors) {
+                        error!(
+                            "TCP forwarder `{}` could not reach loopback worker: {}{}",
+                            name,
+                            e,
+                            held_back_suffix(held_back)
+                        );
+                    }
                     return;
                 }
             };
@@ -474,6 +514,8 @@ fn spawn_tcp_worker(
     builder.sni_preread_max_bytes = tcp_cfg.sni_preread_max_bytes;
     apply_tcp_listener_idle_timeout(&mut builder, tcp_cfg.idle_timeout)
         .map_err(|e| anyhow::anyhow!("TCP listener `{}`: {}", tcp_cfg.name, e))?;
+    let limits = tcp_listener_limits(tcp_cfg, settings.max_buffers)
+        .map_err(|e| anyhow::anyhow!("TCP listener `{}`: {}", tcp_cfg.name, e))?;
     let listener_config = builder.to_tcp(None).map_err(|e| {
         anyhow::anyhow!(
             "Could not create TCP listener `{}` on 127.0.0.1:{}: {}",
@@ -526,6 +568,7 @@ fn spawn_tcp_worker(
             rate_limit: tcp_cfg.rate_limit.clone(),
             routed: always_routed(),
             startup_hold: Duration::ZERO,
+            limits,
         },
     ))
 }
@@ -818,6 +861,8 @@ pub fn start_sozu_proxy(inputs: ProxyInputs, config: &ProxyConfig) -> anyhow::Re
             sni_preread_timeout: None,
             sni_preread_max_bytes: u32::try_from(max_hello_bytes).ok(),
             idle_timeout: None,
+            max_connections: None,
+            max_connections_per_ip: None,
         };
         let (channel, handle, forwarder) =
             spawn_tcp_worker(&listener, WorkerSettings::from_config(config))?;
@@ -874,8 +919,11 @@ pub fn start_sozu_proxy(inputs: ProxyInputs, config: &ProxyConfig) -> anyhow::Re
             responder_port: tls_alpn_responder_port,
             passthrough: passthrough.clone(),
         };
+        // Room for the sessions of both workers it splices to: the HTTPS one
+        // and the passthrough listener.
+        let limits = ConnectionLimits::new(config.max_buffers, None);
         handle.spawn(async move {
-            tls_gate::run(listener, public_port, backends).await;
+            tls_gate::run(listener, public_port, backends, limits).await;
         });
     }
 
@@ -4610,6 +4658,27 @@ fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// The connections a TCP listener carries at once: its `max_connections`, or
+/// as many as its worker serves with a pool of `max_buffers`, and its
+/// `max_connections_per_ip`.
+fn tcp_listener_limits(
+    tcp_cfg: &crate::config::TcpListenerConfig,
+    max_buffers: usize,
+) -> anyhow::Result<ConnectionLimits> {
+    if tcp_cfg.max_connections == Some(0) {
+        anyhow::bail!("`max_connections` must be greater than zero");
+    }
+    if tcp_cfg.max_connections_per_ip == Some(0) {
+        anyhow::bail!("`max_connections_per_ip` must be greater than zero");
+    }
+    Ok(ConnectionLimits::new(
+        tcp_cfg
+            .max_connections
+            .unwrap_or_else(|| worker_sessions(max_buffers)),
+        tcp_cfg.max_connections_per_ip,
+    ))
+}
+
 /// Apply a TCP listener's `idle_timeout` onto a `ListenerBuilder`.
 ///
 /// Sōzu keeps two timers per TCP session, one per side, and a byte read on
@@ -4723,6 +4792,7 @@ mod tests {
     use crate::config::Http2Config;
     use crate::model::{Backend, EntrypointConfig};
     use tokio::io::{AsyncReadExt, AsyncWriteExt, copy};
+    use tokio::net::TcpStream;
     use tokio::time::{sleep, timeout};
 
     /// A real Sōzu HTTP worker on a loopback port: its command channel, and
@@ -5161,6 +5231,8 @@ mod tests {
             sni_preread_timeout: None,
             sni_preread_max_bytes: None,
             idle_timeout: None,
+            max_connections: None,
+            max_connections_per_ip: None,
         }];
         let err = spawn_tcp_workers(&config).err().unwrap();
         assert!(err.to_string().contains("reserved"), "{err}");
@@ -6845,6 +6917,120 @@ mod tests {
         Some(buf)
     }
 
+    /// Limits a test forwarder never reaches.
+    fn test_limits() -> ConnectionLimits {
+        ConnectionLimits::new(1024, None)
+    }
+
+    /// A forwarder to a fresh echo backend, bound and carrying `limits`.
+    async fn limited_forwarder(limits: ConnectionLimits) -> u16 {
+        let backend_port = spawn_echo_backend().await;
+        let public_port = pick_loopback_port().unwrap();
+        tokio::spawn(run_tcp_forwarder(TcpForwarderSpec {
+            name: "test".into(),
+            routed: always_routed(),
+            startup_hold: Duration::ZERO,
+            limits,
+            public_port,
+            loopback_port: backend_port,
+            allow_list: Vec::new(),
+            rate_limit: None,
+        }));
+        sleep(Duration::from_millis(100)).await;
+        public_port
+    }
+
+    /// A connection to `port` that echoed `payload`, kept open.
+    async fn open_echoing(port: u16, payload: &[u8]) -> TcpStream {
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        s.write_all(payload).await.unwrap();
+        let mut buf = vec![0u8; payload.len()];
+        timeout(Duration::from_secs(1), s.read_exact(&mut buf))
+            .await
+            .expect("echo in time")
+            .unwrap();
+        s
+    }
+
+    #[tokio::test]
+    async fn forwarder_refuses_a_source_past_its_share() {
+        let port = limited_forwarder(ConnectionLimits::new(1024, Some(1))).await;
+
+        let held = open_echoing(port, b"first").await;
+        assert_eq!(
+            try_connect_and_echo(port, b"second").await,
+            None,
+            "a second connection from the same source is closed"
+        );
+
+        drop(held);
+        sleep(Duration::from_millis(100)).await;
+        let echoed = try_connect_and_echo(port, b"third").await;
+        assert_eq!(
+            echoed.as_deref(),
+            Some(&b"third"[..]),
+            "a closed connection gives the source its share back"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_forwarder_holds_new_connections_until_one_closes() {
+        let port = limited_forwarder(ConnectionLimits::new(1, None)).await;
+
+        let held = open_echoing(port, b"first").await;
+        // The kernel completes the handshake, but the forwarder leaves the
+        // connection in its backlog: nothing comes back while the slot is held.
+        let mut waiting = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        waiting.write_all(b"second").await.unwrap();
+        let mut buf = [0u8; 6];
+        assert!(
+            timeout(Duration::from_millis(300), waiting.read_exact(&mut buf))
+                .await
+                .is_err(),
+            "not served while the forwarder is full"
+        );
+
+        drop(held);
+        timeout(Duration::from_secs(2), waiting.read_exact(&mut buf))
+            .await
+            .expect("served once a slot is free")
+            .unwrap();
+        assert_eq!(&buf, b"second");
+    }
+
+    /// A listener's limits: what its worker can serve unless set, and never
+    /// zero.
+    #[test]
+    fn tcp_listener_limits_default_to_the_worker_capacity() {
+        let mut cfg = crate::config::TcpListenerConfig {
+            name: "pg".into(),
+            listen: 5432,
+            ip_allow_list: Vec::new(),
+            rate_limit: None,
+            sni_preread_timeout: None,
+            sni_preread_max_bytes: None,
+            idle_timeout: None,
+            max_connections: None,
+            max_connections_per_ip: None,
+        };
+        assert_eq!(tcp_listener_limits(&cfg, 500).unwrap().free_slots(), 250);
+        cfg.max_connections = Some(40);
+        assert_eq!(tcp_listener_limits(&cfg, 500).unwrap().free_slots(), 40);
+
+        cfg.max_connections = Some(0);
+        let err = tcp_listener_limits(&cfg, 500).err().unwrap();
+        assert!(err.to_string().contains("max_connections"), "{err}");
+
+        cfg.max_connections = Some(10);
+        cfg.max_connections_per_ip = Some(0);
+        let err = tcp_listener_limits(&cfg, 500).err().unwrap();
+        assert!(err.to_string().contains("max_connections_per_ip"), "{err}");
+    }
+
     fn unrouted_spec(
         public_port: u16,
         backend_port: u16,
@@ -6859,6 +7045,7 @@ mod tests {
             rate_limit: None,
             routed,
             startup_hold,
+            limits: test_limits(),
         };
         (spec, sender)
     }
@@ -6927,6 +7114,7 @@ mod tests {
             name: "test".into(),
             routed: always_routed(),
             startup_hold: Duration::ZERO,
+            limits: test_limits(),
             public_port,
             loopback_port: backend_port,
             // 127.0.0.1 is allowed (the test client connects from loopback).
@@ -6948,6 +7136,7 @@ mod tests {
             name: "test".into(),
             routed: always_routed(),
             startup_hold: Duration::ZERO,
+            limits: test_limits(),
             public_port,
             loopback_port: backend_port,
             // Only a foreign IP is allowed, so the loopback test client is denied.
@@ -6970,6 +7159,7 @@ mod tests {
             name: "test".into(),
             routed: always_routed(),
             startup_hold: Duration::ZERO,
+            limits: test_limits(),
             public_port,
             loopback_port: backend_port,
             allow_list: Vec::new(), // empty = allow all
@@ -6990,6 +7180,7 @@ mod tests {
             name: "test".into(),
             routed: always_routed(),
             startup_hold: Duration::ZERO,
+            limits: test_limits(),
             public_port,
             loopback_port: backend_port,
             allow_list: Vec::new(),
@@ -7020,6 +7211,7 @@ mod tests {
             name: "test".into(),
             routed: always_routed(),
             startup_hold: Duration::ZERO,
+            limits: test_limits(),
             public_port,
             loopback_port: backend_port,
             allow_list: Vec::new(),

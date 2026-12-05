@@ -34,6 +34,8 @@ proxy:
 | `idle_timeout` | Seconds a connection may stay silent in both directions before it is closed. Absent keeps Sōzu's defaults (closed after `30`s of silence). See [Idle timeout](#idle-timeout). (since 0.15) |
 | `sni_preread_timeout` | Seconds to wait for a complete TLS ClientHello before dropping the connection. Default `5`. Only consulted when the listener carries SNI routes. See [Route by SNI](#route-by-sni-tls-passthrough). (since 0.15) |
 | `sni_preread_max_bytes` | Cap on the bytes buffered while looking for the ClientHello. Default `16384`. Bounds the hello, not the connection. (since 0.15) |
+| `max_connections` | Connections the listener carries at once. Past it, new ones wait in the kernel backlog until one closes. Default: what its worker serves, `proxy.max_buffers / 2`. See [Connection limits](#connection-limits). (since 0.17) |
+| `max_connections_per_ip` | Connections one source IP may hold open at once. Past it, its new connections are closed at `accept()`. Absent (default) = no share per source. See [Connection limits](#connection-limits). (since 0.17) |
 
 ## Attach a backend with Docker labels
 
@@ -109,6 +111,30 @@ proxy:
 This is a token bucket: a source may open `max_conns` connections back-to-back (the burst), after which it refills at `max_conns / per_seconds` per second. A source over its budget is dropped at `accept()`. Sources matching `exempt` are never limited — use it for internal ranges (e.g. Docker) that open legitimate startup bursts.
 
 It covers the same ground as HAProxy's `stick-table … conn_rate(3s)` + `reject if { src_conn_rate gt N } !exempt`. The token bucket smooths the rate rather than counting a fixed 3-second window, so a brief startup burst is tolerated and a sustained flood is throttled — without the boundary double-burst a fixed window allows. Absent `rate_limit` = no limit.
+
+## Connection limits
+
+> Since 0.17
+
+A listener's worker serves `proxy.max_buffers / 2` connections at once: each one takes two buffers of its pool. The forwarder carries no more than that by default. Once they are all open, it stops accepting, and new connections wait in the kernel backlog, holding no resource of Sōzune, until one closes. `max_connections` sets another number; raise `proxy.max_buffers` with it, or the worker stays the bound.
+
+Connections that send nothing still count. A client can hold them all open and lock everyone else out of the listener, without a byte of a handshake. `max_connections_per_ip` bounds what one source may hold:
+
+```yaml
+proxy:
+  max_buffers: 2000          # 1000 connections per worker
+  tcp:
+    - name: postgres
+      listen: 5432
+      max_connections: 1000
+      max_connections_per_ip: 50
+```
+
+A source with `max_connections_per_ip` connections open has the next ones closed at `accept()`, and a warning is logged at most every 10 seconds. Set it above the connections a legitimate client holds: an application's connection pool, every instance behind one NAT address. Against many sources at once, a kernel firewall in front remains the stronger layer (see the note above).
+
+The rate limit above caps how fast a source opens connections, this how many it keeps. They combine.
+
+Every connection holds file descriptors in Sōzune, two to four. At startup, Sōzune raises its soft limit on open files to the hard limit, and warns when that stays under 65 536: give the service a higher one (`LimitNOFILE=` in a systemd unit, `--ulimit nofile=` for a container).
 
 ## Idle timeout
 
@@ -188,7 +214,7 @@ labels:
   - "sozune.tcp.vault.sni=vault.example.com"
 ```
 
-A name served both ways goes to passthrough. Routes on `https-passthrough` need an `sni`: a catch-all one would get nothing. Reading the ClientHello adds a hop in front of the HTTPS listener, the one TLS-ALPN-01 already uses, so the option is off by default. On Kubernetes, a Gateway `TLS` listener on the HTTPS port is served this way (see [Gateway API (TLSRoute)](/documentation/providers/kubernetes#gateway-api-tlsroute)). The name `https-passthrough` is reserved: a `proxy.tcp` entry cannot take it.
+A name served both ways goes to passthrough. Routes on `https-passthrough` need an `sni`: a catch-all one would get nothing. Reading the ClientHello adds a hop in front of the HTTPS listener, the one TLS-ALPN-01 already uses, so the option is off by default. That hop carries `proxy.max_buffers` connections at once, room for both workers it hands them to; past it, new ones wait in the backlog. On Kubernetes, a Gateway `TLS` listener on the HTTPS port is served this way (see [Gateway API (TLSRoute)](/documentation/providers/kubernetes#gateway-api-tlsroute)). The name `https-passthrough` is reserved: a `proxy.tcp` entry cannot take it.
 
 ## Limitations
 

@@ -191,6 +191,7 @@ async fn resolve_early_config(config_path: &str) -> config::AppConfig {
 
 async fn serve(config_path: &str) -> anyhow::Result<()> {
     info!("Starting Sozune proxy");
+    proxy::admission::raise_open_files_limit();
 
     let mut config = if tokio::fs::try_exists(config_path).await.unwrap_or(false) {
         info!("Loading configuration from: {}", config_path);

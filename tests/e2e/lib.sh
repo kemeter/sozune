@@ -21,6 +21,7 @@ TCP_DENY_PORT=15559
 TCP_FLOOD_PORT=15560
 TCP_SNI_PORT=15561
 TCP_SHARED_PORT=15562
+TCP_LIMITED_PORT=15564
 # Host side of the pages server the backend error pages are fetched from.
 ERROR_PAGES_HOST_PORT=15563
 # Host side of Authelia's port mapping, where sozune reaches the verify

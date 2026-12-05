@@ -143,6 +143,9 @@ proxy:
       sni_preread_max_bytes: 16384
     - name: tcpshared
       listen: $TCP_SHARED_PORT
+    - name: tcplimited
+      listen: $TCP_LIMITED_PORT
+      max_connections_per_ip: 1
   udp:
     - name: udpecho
       listen: $UDP_ECHO_PORT
@@ -939,6 +942,15 @@ services:
       - "sozune.enable=true"
       - "sozune.tcp.tcpflood.entrypoint=tcpflood"
       - "sozune.tcp.tcpflood.port=9000"
+      - "sozune.network=${COMPOSE_PROJECT}_default"
+
+  svc-tcplimited:
+    image: alpine/socat
+    command: ["TCP-LISTEN:9000,fork,reuseaddr", "EXEC:cat"]
+    labels:
+      - "sozune.enable=true"
+      - "sozune.tcp.tcplimited.entrypoint=tcplimited"
+      - "sozune.tcp.tcplimited.port=9000"
       - "sozune.network=${COMPOSE_PROJECT}_default"
 
   # SNI passthrough: both terminate TLS themselves with their own self-signed

@@ -27,6 +27,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tracing::{debug, error, info};
 
+use crate::proxy::admission::{
+    ConnectionLimits, LogThrottle, connect_loopback, held_back_suffix, pause_after_accept_error,
+};
+
 /// `acme-tls/1`, the ALPN protocol a TLS-ALPN-01 validator offers.
 const ACME_TLS_ALPN: &[u8] = b"acme-tls/1";
 
@@ -86,7 +90,14 @@ pub async fn bind(public_port: u16) -> anyhow::Result<TcpListener> {
 
 /// Route each connection on an already-bound `listener` by its ClientHello,
 /// until the process exits.
-pub async fn run(listener: TcpListener, public_port: u16, backends: GateBackends) {
+/// It carries `limits` connections at once: past them, new ones wait in the
+/// backlog, so a flood cannot run the process out of descriptors.
+pub async fn run(
+    listener: TcpListener,
+    public_port: u16,
+    backends: GateBackends,
+    limits: ConnectionLimits,
+) {
     info!(
         "TLS gate on 0.0.0.0:{} → HTTPS worker on 127.0.0.1:{}{}{}",
         public_port,
@@ -102,16 +113,23 @@ pub async fn run(listener: TcpListener, public_port: u16, backends: GateBackends
             .unwrap_or_default(),
     );
 
+    let mut accept_errors = LogThrottle::default();
     loop {
+        let slot = limits.slot().await;
         let (inbound, peer) = match listener.accept().await {
             Ok(v) => v,
             Err(e) => {
-                error!("TLS gate accept error: {e}");
+                if let Some(held_back) = accept_errors.allow() {
+                    error!("TLS gate accept error: {e}{}", held_back_suffix(held_back));
+                }
+                pause_after_accept_error(&e).await;
                 continue;
             }
         };
         let backends = backends.clone();
         tokio::spawn(async move {
+            // Given back when the connection ends.
+            let _slot = slot;
             if let Err(e) = handle_connection(inbound, peer, &backends).await {
                 debug!("TLS gate connection closed: {e}");
             }
@@ -163,7 +181,7 @@ async fn handle_connection(
         }
     };
 
-    let mut outbound = TcpStream::connect((Ipv4Addr::LOCALHOST, backend_port)).await?;
+    let mut outbound = connect_loopback(backend_port).await?;
     if backend == Backend::Https {
         // Preserve the client IP for the HTTPS worker, which is configured to
         // expect this header (`with_expect_proxy`).
