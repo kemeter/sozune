@@ -8809,6 +8809,8 @@ mod tests {
                 sni_preread_timeout: None,
                 sni_preread_max_bytes: None,
                 idle_timeout: None,
+                max_connections: None,
+                max_connections_per_ip: None,
             },
             crate::config::TcpListenerConfig {
                 name: "pg".into(),
@@ -8818,6 +8820,8 @@ mod tests {
                 sni_preread_timeout: None,
                 sni_preread_max_bytes: None,
                 idle_timeout: None,
+                max_connections: None,
+                max_connections_per_ip: None,
             },
         ];
         let ports = tcp_listener_ports(&listeners, &Default::default());
@@ -8867,6 +8871,8 @@ mod tests {
             sni_preread_timeout: None,
             sni_preread_max_bytes: None,
             idle_timeout: None,
+            max_connections: None,
+            max_connections_per_ip: None,
         }];
         let gateway_ports = crate::config::GatewayPortsConfig {
             tcp: vec!["5000-5500".parse().unwrap()],

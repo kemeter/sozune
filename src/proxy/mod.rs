@@ -1,3 +1,4 @@
+pub mod admission;
 pub mod backend;
 pub mod health;
 pub mod metrics_snapshot;

@@ -1323,6 +1323,17 @@ pub struct TcpListenerConfig {
     /// longer than that. Must be greater than zero: Sōzu has no "never" value.
     #[serde(default)]
     pub idle_timeout: Option<u32>,
+    /// Connections the listener carries at once. Once they are all open, new
+    /// ones wait in the kernel backlog until one closes. Absent = what the
+    /// listener's worker can serve, `max_buffers / 2`. Must be greater than
+    /// zero.
+    #[serde(default)]
+    pub max_connections: Option<usize>,
+    /// Connections one source IP may hold open at once; a source past it has
+    /// its new connections closed at `accept()`. Absent = no share per
+    /// source. Must be greater than zero.
+    #[serde(default)]
+    pub max_connections_per_ip: Option<usize>,
 }
 
 /// Per-source connection-rate limit for a TCP listener. A token bucket: a burst
@@ -3393,6 +3404,30 @@ tcp:
         assert_eq!(config.tcp[0].idle_timeout, Some(3600));
         // Absent idle_timeout stays None (Sōzu's defaults apply).
         assert!(config.tcp[1].idle_timeout.is_none());
+    }
+
+    #[test]
+    fn test_tcp_connection_limits_deserialization() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let yaml = r#"
+http:
+  listen_address: 80
+https:
+  listen_address: 443
+tcp:
+  - name: postgres
+    listen: 5432
+    max_connections: 200
+    max_connections_per_ip: 20
+  - name: redis
+    listen: 6379
+"#;
+        let config: ProxyConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.tcp[0].max_connections, Some(200));
+        assert_eq!(config.tcp[0].max_connections_per_ip, Some(20));
+        // Absent: the worker's capacity, and no share per source.
+        assert!(config.tcp[1].max_connections.is_none());
+        assert!(config.tcp[1].max_connections_per_ip.is_none());
     }
 
     #[test]

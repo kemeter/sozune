@@ -75,6 +75,8 @@ pub struct TcpListenerView {
     pub ip_allow_list: Vec<String>,
     pub rate_limit: Option<TcpRateLimitView>,
     pub idle_timeout: Option<u32>,
+    pub max_connections: Option<usize>,
+    pub max_connections_per_ip: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -251,6 +253,8 @@ fn listeners_view(proxy: &ProxyConfig) -> ListenersView {
                     exempt: r.exempt.clone(),
                 }),
                 idle_timeout: l.idle_timeout,
+                max_connections: l.max_connections,
+                max_connections_per_ip: l.max_connections_per_ip,
             })
             .collect(),
         udp: proxy
@@ -554,6 +558,8 @@ mod tests {
             sni_preread_timeout: None,
             sni_preread_max_bytes: None,
             idle_timeout: Some(3600),
+            max_connections: Some(100),
+            max_connections_per_ip: Some(5),
         }];
         cfg.proxy.gateway_ports.tcp = vec!["9000-9099".parse().unwrap()];
         cfg.proxy.udp = vec![UdpListenerConfig {
@@ -568,6 +574,8 @@ mod tests {
         assert_eq!(rate_limit.max_conns, 20);
         assert_eq!(rate_limit.exempt, vec!["172.16.0.0/12"]);
         assert_eq!(tcp.idle_timeout, Some(3600));
+        assert_eq!(tcp.max_connections, Some(100));
+        assert_eq!(tcp.max_connections_per_ip, Some(5));
         assert_eq!(view.listeners.udp[0].port, 53);
         assert_eq!(view.listeners.gateway_ports.tcp, vec!["9000-9099"]);
         assert!(view.listeners.gateway_ports.udp.is_empty());
