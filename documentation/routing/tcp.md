@@ -189,6 +189,8 @@ Both share one public port; the name decides where each connection lands. Use th
 
 **Unmatched names are dropped.** Once a listener carries SNI routes there is no fallback: a connection whose name matches nothing, or which sends no SNI at all, is closed without reaching any backend. Declare a route for every name you intend to serve.
 
+**The connection must open with a TLS ClientHello.** SNI routing reads the name from the first bytes the client sends, so it only works for protocols that start TLS straight away: Redis on its `tls-port`, or PostgreSQL 17+ with `sslnegotiation=direct`. Protocols that negotiate TLS in-band cannot be routed by name: PostgreSQL by default sends an `SSLRequest` first, and MySQL waits for the server to speak. Give each such backend its own catch-all listener instead.
+
 `sni` is TCP-only. On a `sozune.udp.*` service it emits `W028` and is ignored — datagrams carry no ClientHello.
 
 ### Passthrough on the HTTPS port
