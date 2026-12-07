@@ -560,7 +560,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -3638,7 +3638,7 @@ version = "8.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d84e8ba78bd384263e5922f084cbe1b081c3b7e69add59c8fb097b879ba968a"
 dependencies = [
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "walkdir",
 ]
 
@@ -3687,14 +3687,13 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -4039,9 +4038,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -4144,9 +4143,9 @@ dependencies = [
 
 [[package]]
 name = "sozu-command-lib"
-version = "2.3.7"
+version = "2.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ff4a988525af51e75e47ef8dbc3a5dc31864dffd51a713c57101a7edd2f787c"
+checksum = "4dc5fbe2ac76cc650406e9965e6f4cc5cff4a0b00dd59f59ef4a228f2e1d6bd3"
 dependencies = [
  "getrandom 0.4.3",
  "hex",
@@ -4166,7 +4165,7 @@ dependencies = [
  "rusty_ulid",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "time",
  "toml",
@@ -4176,9 +4175,9 @@ dependencies = [
 
 [[package]]
 name = "sozu-lib"
-version = "2.3.7"
+version = "2.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91d2219bc7e9823632c2f551cfe97872391827933752c79120cce3f1d4a40b6c"
+checksum = "bfe120f1b9e1d57bc810b37f988c0244866aa704471c5d1a137018a2aa5667ac"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4198,7 +4197,7 @@ dependencies = [
  "rustls",
  "rustls-webpki",
  "rusty_ulid",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "slab",
  "socket2",
  "sozu-command-lib",
@@ -4250,7 +4249,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "signal-hook",
  "signal-hook-tokio",
  "sozu-command-lib",
