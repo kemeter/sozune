@@ -259,7 +259,7 @@ services:
     labels:
       - "sozune.enable=true"
       - "sozune.http.svcauth.host=$HOST_AUTH"
-      - "sozune.http.svcauth.auth.basic=admin:2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b"
+      - "sozune.http.svcauth.auth.basic=admin:2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b,bob:\$\$hmac-sha256\$\$000102030405060708090a0b0c0d0e0f\$\$82982a66117194779530810abe4a7be385cb0f8c2e44eb4f39700f69846d2871"
       - "sozune.network=${COMPOSE_PROJECT}_default"
 
   svc-headers:

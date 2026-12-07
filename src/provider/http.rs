@@ -62,6 +62,12 @@ impl HttpProvider {
                     );
                     return false;
                 }
+                if let Some(user) = ep.config.unrecognized_basic_auth_user() {
+                    warn!(
+                        "entrypoint `{}` from the HTTP provider: the hash of basic-auth user `{}` is neither a SHA-256 nor a salted entry, it never matches",
+                        ep.id, user.username
+                    );
+                }
                 true
             })
             .map(|ep| (ep.id.clone(), ep))

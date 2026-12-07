@@ -131,7 +131,7 @@ kind: Ingress
 metadata:
   name: web
   annotations:
-    sozune.auth.basic: "admin:$2y$05$..."
+    sozune.auth.basic: "admin:$hmac-sha256$000102030405060708090a0b0c0d0e0f$9f40caf62ad3f9368fe600b22d55ef88695f9645bee438bc337b96053f9930f3"
     sozune.ratelimit.average: "20"
     sozune.headers.response.X-Frame-Options: DENY
     sozune.compress: "true"

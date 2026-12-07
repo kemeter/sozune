@@ -917,6 +917,17 @@ fn reject_invalid_match_regex(
     ))
 }
 
+/// Warn of a basic-auth user whose hash Sōzu cannot read. It is never
+/// authenticated, so the route stays closed and is accepted as is.
+fn warn_unrecognized_basic_auth(config: &crate::model::EntrypointConfig) {
+    if let Some(user) = config.unrecognized_basic_auth_user() {
+        warn!(
+            "basic-auth user `{}`: the hash is neither a SHA-256 nor a salted entry, it never matches",
+            user.username
+        );
+    }
+}
+
 async fn create_entrypoint(
     State(state): State<AppState>,
     Json(payload): Json<CreateEntrypointRequest>,
@@ -926,6 +937,7 @@ async fn create_entrypoint(
     {
         return refusal;
     }
+    warn_unrecognized_basic_auth(&payload.config);
 
     let id = uuid::Uuid::new_v4().to_string();
 
@@ -977,6 +989,7 @@ async fn update_entrypoint(
     {
         return refusal;
     }
+    warn_unrecognized_basic_auth(&payload.config);
 
     let stored;
     {

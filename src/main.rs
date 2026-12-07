@@ -67,6 +67,10 @@ async fn main() -> anyhow::Result<()> {
             let exit = cli::route::run(args, &config_path).await;
             std::process::exit(exit);
         }
+        Command::HashPassword(args) => {
+            let exit = cli::hash_password::run(args);
+            std::process::exit(exit);
+        }
     }
 }
 

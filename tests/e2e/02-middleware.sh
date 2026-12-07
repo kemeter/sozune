@@ -11,23 +11,23 @@ else
     fail "basic auth did NOT return 401 without credentials"
 fi
 
-wrong_status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 2 \
-    -H "Host: $HOST_AUTH" -u "admin:wrong" \
-    "http://127.0.0.1:$HTTP_PORT/" 2>/dev/null || echo "000")
-if [[ "$wrong_status" == "401" ]]; then
-    pass "basic auth returns 401 with wrong credentials"
-else
-    fail "basic auth returned $wrong_status instead of 401 with wrong credentials"
-fi
-
-correct_status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 2 \
-    -H "Host: $HOST_AUTH" -u "admin:secret" \
-    "http://127.0.0.1:$HTTP_PORT/" 2>/dev/null || echo "000")
-if [[ "$correct_status" == "200" ]]; then
-    pass "basic auth returns 200 with correct credentials"
-else
-    fail "basic auth returned $correct_status instead of 200 with correct credentials"
-fi
+# Each case: the credentials sent, the status they get, what they are. bob's
+# hash is salted (`$hmac-sha256$<salt>$<mac>` for hunter2), admin's is not.
+while read -r credentials expected what; do
+    status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 2 \
+        -H "Host: $HOST_AUTH" -u "$credentials" \
+        "http://127.0.0.1:$HTTP_PORT/" 2>/dev/null || echo "000")
+    if [[ "$status" == "$expected" ]]; then
+        pass "basic auth returns $expected with $what"
+    else
+        fail "basic auth returned $status instead of $expected with $what"
+    fi
+done <<'CASES'
+admin:wrong 401 wrong credentials
+admin:secret 200 correct credentials
+bob:hunter2 200 credentials matching a salted hash
+bob:secret 401 a wrong password for a salted hash
+CASES
 
 log "[02] Middleware: custom headers injection"
 
