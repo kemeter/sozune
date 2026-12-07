@@ -177,10 +177,12 @@ const ENTRIES: &[Entry] = &[
     Entry {
         code: "W007",
         title: "Malformed basic auth entry",
-        cause: "A basic-auth user entry does not match the `username:password_hash` format.",
-        effect: "The malformed entry is skipped. Other valid users still apply.",
-        fix: "Provide credentials as `user:bcrypt_hash`. Generate hashes with `htpasswd -nbB user pass`.",
-        example: Some("sozune.http.web.auth.basic=admin:$2y$05$...hash..."),
+        cause: "A basic-auth user entry does not match the `username:password_hash` format, or its hash is neither the lowercase hex SHA-256 of the password nor a salted `$hmac-sha256$<salt>$<mac>` entry (an htpasswd or bcrypt hash, for instance).",
+        effect: "An entry without `:` is skipped. An entry with a hash in neither form is kept but never matches, so its user is always refused and the route keeps asking for credentials. Other valid users still apply.",
+        fix: "Generate a salted entry with `printf '%s' \"$PASSWORD\" | sozune hash-password <user>` (add `--compose` for a Docker Compose file), or use `printf '%s' \"$PASSWORD\" | sha256sum | cut -d' ' -f1` for the unsalted form.",
+        example: Some(
+            "sozune.http.web.auth.basic=admin:$hmac-sha256$000102030405060708090a0b0c0d0e0f$82982a66117194779530810abe4a7be385cb0f8c2e44eb4f39700f69846d2871",
+        ),
     },
     Entry {
         code: "W008",

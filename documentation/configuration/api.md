@@ -41,7 +41,7 @@ Then call the API with the password — sōzune hashes it on receive and compare
 curl -u admin:your-password http://localhost:3035/entrypoints
 ```
 
-The hash format matches what sōzune accepts in route-level basic auth (`sozune.http.<svc>.auth.basic`), so the same generation step works on both sides.
+The hash format is the unsalted one route-level basic auth accepts (`sozune.http.<svc>.auth.basic`), so the same `sha256sum` step works on both sides. The salted form of `sozune hash-password` is for routes only.
 
 ## Roles
 

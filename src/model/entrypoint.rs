@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sozu_command_lib::basic_auth::parse_authorized_hash;
 use std::collections::BTreeMap;
 
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -576,6 +577,18 @@ impl EntrypointConfig {
             .chain(&self.match_query)
             .find(|c| c.regex && (c.key.is_empty() || !c.regex_compiles()))
     }
+
+    /// The first basic-auth user whose hash Sōzu cannot read. Such a user is
+    /// never authenticated, so the route stays closed: worth a warning, not
+    /// a refusal.
+    pub fn unrecognized_basic_auth_user(&self) -> Option<&BasicAuthUser> {
+        self.auth
+            .as_ref()?
+            .basic
+            .as_ref()?
+            .iter()
+            .find(|u| !u.hash_is_recognized())
+    }
 }
 
 /// Why a route answers every request itself.
@@ -925,6 +938,14 @@ pub struct BasicAuthUser {
     pub password_hash: String,
 }
 
+impl BasicAuthUser {
+    /// Whether the hash is one of the two forms Sōzu verifies: the lowercase
+    /// hex SHA-256 of the password, or a salted `$hmac-sha256$<salt>$<mac>`.
+    pub fn hash_is_recognized(&self) -> bool {
+        parse_authorized_hash(&format!("{}:{}", self.username, self.password_hash)).is_some()
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 pub struct ForwardAuthConfig {
     pub address: String,
@@ -1092,6 +1113,57 @@ mod service_weight_tests {
         assert_eq!(
             declared("a", Some("w"), 100),
             Backend::new("a", 80).with_weight(100)
+        );
+    }
+}
+
+#[cfg(test)]
+mod basic_auth_tests {
+    use super::*;
+
+    fn with_users(hashes: &[&str]) -> EntrypointConfig {
+        EntrypointConfig {
+            auth: Some(AuthConfig {
+                basic: Some(
+                    hashes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, h)| BasicAuthUser {
+                            username: format!("user{i}"),
+                            password_hash: h.to_string(),
+                        })
+                        .collect(),
+                ),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn both_hash_forms_are_recognized() {
+        let config = with_users(&[
+            "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b",
+            "$hmac-sha256$000102030405060708090a0b0c0d0e0f$82982a66117194779530810abe4a7be385cb0f8c2e44eb4f39700f69846d2871",
+        ]);
+        assert!(config.unrecognized_basic_auth_user().is_none());
+        assert!(
+            EntrypointConfig::default()
+                .unrecognized_basic_auth_user()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn first_unrecognized_user_is_named() {
+        let config = with_users(&[
+            "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b",
+            "$2y$10$abcdefghijklmnopqrstuv",
+        ]);
+        assert_eq!(
+            config
+                .unrecognized_basic_auth_user()
+                .map(|u| u.username.as_str()),
+            Some("user1")
         );
     }
 }

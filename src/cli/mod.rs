@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 
 pub mod doctor;
 pub mod explain;
+pub mod hash_password;
 pub mod render;
 pub mod report;
 pub mod route;
@@ -45,6 +46,9 @@ pub enum Command {
     /// Explain which route of the running instance serves a URL, and why the
     /// others do not.
     Route(route::RouteArgs),
+    /// Print the salted `auth.basic` entry of a password read on standard
+    /// input.
+    HashPassword(hash_password::HashPasswordArgs),
 }
 
 /// `host:port` from a listen address, IPv6 hosts unbracketed.

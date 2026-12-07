@@ -36,6 +36,15 @@ impl Provider for ConfigProvider {
         let config: ConfigFile =
             serde_yaml::from_str(&content).context("Failed to parse config file")?;
 
+        for ep in &config.entrypoints {
+            if let Some(user) = ep.config.unrecognized_basic_auth_user() {
+                warn!(
+                    "entrypoint `{}` from the config file: the hash of basic-auth user `{}` is neither a SHA-256 nor a salted entry, it never matches",
+                    ep.id, user.username
+                );
+            }
+        }
+
         Ok(config
             .entrypoints
             .into_iter()
