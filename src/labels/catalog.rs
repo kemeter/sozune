@@ -83,6 +83,8 @@ const SERVICE_FIELDS: &[&str] = &[
     "matchHeadersRegex",
     "matchQueryRegex",
     "mirrorOf",
+    "mirrorFraction",
+    "mirrorMethods",
     "matchClientIP",
     "ipAllowList",
 ];

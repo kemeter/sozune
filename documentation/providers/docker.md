@@ -65,6 +65,8 @@ There is no label or flag to opt out: declaring a `HEALTHCHECK` is itself the op
 | `sozune.http.<svc>.matchQueryRegex.<name>` | `[0-9]+` | [Header & query matching](/documentation/routing/header-query-matching#regular-expressions) — same, on a query parameter (since 0.16) |
 | `sozune.http.<svc>.matchClientIP` | `10.0.0.0/8` | [Client-IP matching](/documentation/routing/client-ip-matching) — comma-separated IPs/CIDRs; others get `404` (since 0.14) |
 | `sozune.http.<svc>.mirrorOf` | `app` | [Mirroring](/documentation/routing/mirroring) — copy the requests of service `app` to this one, which serves no host of its own (since 0.16) |
+| `sozune.http.<svc>.mirrorFraction` | `1/10` | [Mirroring](/documentation/routing/mirroring): copy only this share of the requests (since 0.17) |
+| `sozune.http.<svc>.mirrorMethods` | `GET,HEAD` | [Mirroring](/documentation/routing/mirroring): copy only requests with these methods (since 0.17) |
 | `sozune.http.<svc>.loadBalancer` | `least_connections` | [Load balancing](/documentation/routing/load-balancing#choosing-the-algorithm) (default `round_robin`) (since 0.14) |
 | `sozune.http.<svc>.weight` | `90` | [Weighted load balancing](/documentation/routing/load-balancing#weighted-load-balancing) — this container's weight (default `100`) (since 0.14) |
 | `sozune.http.<svc>.serviceWeight` | `90` | [Service weights](/documentation/routing/load-balancing#service-weights): the weight of this container's service as a whole, shared by its replicas (since 0.17) |

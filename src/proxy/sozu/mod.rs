@@ -1858,8 +1858,9 @@ pub(crate) fn frontend_predicate_sets(
 
 /// `routes` with each route that mirrors another (`mirror_of`) folded into
 /// the route it names, of the same provider: its backends become a mirror of
-/// that route, and it is served no more on its own. One naming no route
-/// mirrors nothing.
+/// that route, with the name, share and methods its first `mirrors` entry
+/// carries, and it is served no more on its own. One naming no route mirrors
+/// nothing.
 pub(crate) fn with_mirror_routes(
     routes: BTreeMap<String, Entrypoint>,
 ) -> BTreeMap<String, Entrypoint> {
@@ -1877,9 +1878,17 @@ pub(crate) fn with_mirror_routes(
             if mirror.source == route.source
                 && mirror.config.mirror_of.as_deref() == Some(route.name.as_str())
             {
+                let settings = mirror.config.mirrors.first();
                 route.config.mirrors.push(crate::model::Mirror {
+                    // Named after the mirror service, unless it is called
+                    // like the name unnamed mirrors are counted under.
+                    name: settings.map_or_else(
+                        || Some(mirror.name.clone()).filter(|n| n != crate::model::UNNAMED_MIRROR),
+                        |m| m.name.clone(),
+                    ),
                     backends: mirror.backends.clone(),
-                    fraction: None,
+                    fraction: settings.and_then(|m| m.fraction),
+                    methods: settings.and_then(|m| m.methods.clone()),
                 });
             }
         }
@@ -1894,6 +1903,11 @@ fn update_middleware_routes(
     plugins: &middleware::PluginRegistry,
     trusted_proxies: &middleware::ip_allow_list::TrustedProxies,
 ) {
+    // Built before the old table goes: the routes it rebuilds take over the
+    // state the old ones hold (mirror counters, backend loads) while they
+    // are still alive, rather than starting it afresh.
+    let mut fresh = middleware::MiddlewareRouteTable::default();
+    fill_middleware_table(&mut fresh, storage, plugins, trusted_proxies);
     let mut table = match middleware_state.write() {
         Ok(guard) => guard,
         Err(e) => {
@@ -1904,9 +1918,7 @@ fn update_middleware_routes(
             return;
         }
     };
-
-    table.clear();
-    fill_middleware_table(&mut table, storage, plugins, trusted_proxies);
+    *table = fresh;
 }
 
 /// Adds every HTTP route that goes through the middleware to `table`. Shared
@@ -6837,6 +6849,107 @@ mod tests {
         let mirrors = &routes["http_web"].config.mirrors;
         assert_eq!(mirrors.len(), 1);
         assert_eq!(mirrors[0].backends, vec![Backend::new("10.0.0.2", 8080)]);
+        assert_eq!(mirrors[0].name.as_deref(), Some("web-next"));
+        assert_eq!(mirrors[0].fraction, None);
+        assert_eq!(mirrors[0].methods, None);
+    }
+
+    /// The share and methods a mirror service's labels give travel with its
+    /// backends into the route it mirrors.
+    #[test]
+    fn a_folded_mirror_keeps_its_share_and_methods() {
+        let mut web = base_ep(vec![Backend::new("10.0.0.1", 80)]);
+        web.id = "http_web".into();
+        web.name = "web".into();
+        let mut next = base_ep(vec![Backend::new("10.0.0.2", 8080)]);
+        next.id = "http_web-next".into();
+        next.name = "web-next".into();
+        next.config.hostnames = Vec::new();
+        next.config.mirror_of = Some("web".into());
+        let fraction = crate::model::MirrorFraction {
+            numerator: 1,
+            denominator: 10,
+        };
+        next.config.mirrors = vec![crate::model::Mirror {
+            name: Some("web-next".into()),
+            fraction: Some(fraction),
+            methods: Some(vec!["GET".into()]),
+            ..Default::default()
+        }];
+
+        let routes = with_mirror_routes(
+            [web, next]
+                .into_iter()
+                .map(|ep| (ep.id.clone(), ep))
+                .collect(),
+        );
+        let mirror = &routes["http_web"].config.mirrors[0];
+        assert_eq!(mirror.backends, vec![Backend::new("10.0.0.2", 8080)]);
+        assert_eq!(mirror.fraction, Some(fraction));
+        assert_eq!(mirror.methods, Some(vec!["GET".to_string()]));
+    }
+
+    /// A mirror service called `unnamed` is folded in without a name, so
+    /// the route keeps it rather than refusing a reserved one.
+    #[test]
+    fn a_mirror_service_called_unnamed_is_kept() {
+        let mut web = base_ep(vec![Backend::new("10.0.0.1", 80)]);
+        web.id = "http_web".into();
+        web.name = "web".into();
+        let mut shadow = base_ep(vec![Backend::new("10.0.0.2", 8080)]);
+        shadow.id = "http_unnamed".into();
+        shadow.name = crate::model::UNNAMED_MIRROR.into();
+        shadow.config.hostnames = Vec::new();
+        shadow.config.mirror_of = Some("web".into());
+
+        let routes = with_mirror_routes(
+            [web, shadow]
+                .into_iter()
+                .map(|ep| (ep.id.clone(), ep))
+                .collect(),
+        );
+        let mirrors = &routes["http_web"].config.mirrors;
+        assert_eq!(mirrors.len(), 1);
+        assert_eq!(mirrors[0].name, None);
+        assert_eq!(mirrors[0].problem(), None);
+    }
+
+    /// A reload rebuilding an unchanged route keeps its mirror's counts,
+    /// even with no request under way to hold the old route.
+    #[test]
+    fn a_reload_keeps_the_mirror_counts() {
+        use crate::middleware::mirror_metrics::{CopyOutcome, snapshot};
+
+        let mut ep = base_ep(vec![Backend::new("10.0.0.1", 80)]);
+        ep.id = "reload-keeps-counts".into();
+        ep.config.mirrors = vec![crate::model::Mirror {
+            name: Some("kept-across-reloads".into()),
+            backends: vec![Backend::new("10.0.0.2", 8080)],
+            ..Default::default()
+        }];
+        let storage: BTreeMap<String, Entrypoint> = [(ep.id.clone(), ep)].into_iter().collect();
+        let state: middleware::MiddlewareState = Default::default();
+        let plugins = middleware::PluginRegistry::new();
+        let trusted = middleware::ip_allow_list::TrustedProxies::default();
+        let answered = || {
+            snapshot()
+                .into_iter()
+                .find(|s| s.mirror == "kept-across-reloads")
+                .map(|s| s.get(CopyOutcome::Answered))
+        };
+
+        update_middleware_routes(&storage, &state, &plugins, &trusted);
+        let route = state
+            .read()
+            .unwrap()
+            .route_for_cluster("reload-keeps-counts")
+            .unwrap();
+        route.mirrors[0].copies.count(CopyOutcome::Answered);
+        drop(route);
+        assert_eq!(answered(), Some(1));
+
+        update_middleware_routes(&storage, &state, &plugins, &trusted);
+        assert_eq!(answered(), Some(1));
     }
 
     /// A route through the middleware whose backends or mirrors change needs
@@ -6846,7 +6959,7 @@ mod tests {
     fn a_middleware_route_changing_only_for_the_middleware_keeps_its_frontend() {
         let mirror = |address: &str| crate::model::Mirror {
             backends: vec![Backend::new(address, 8080)],
-            fraction: None,
+            ..Default::default()
         };
         let mut old = base_ep(vec![Backend::new("10.0.0.1", 80)]);
         old.config.mirrors = vec![mirror("10.0.1.1")];

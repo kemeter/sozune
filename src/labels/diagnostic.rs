@@ -106,6 +106,9 @@ pub enum DiagnosticCode {
     /// defines, a chain refers back to itself, or a middleware sets an
     /// option that is no route option. That part is not applied.
     W038InvalidMiddleware,
+    /// A mirror service's `mirrorFraction` or `mirrorMethods` label is
+    /// unusable. The service mirrors nothing.
+    W039InvalidMirror,
     // Info — surfaced only with --severity info
     I001PathDefaulted,
     I002PortDefaulted,
@@ -159,6 +162,7 @@ impl DiagnosticCode {
             DiagnosticCode::W036InvalidCors => "W036",
             DiagnosticCode::W037InvalidBuffering => "W037",
             DiagnosticCode::W038InvalidMiddleware => "W038",
+            DiagnosticCode::W039InvalidMirror => "W039",
             DiagnosticCode::I001PathDefaulted => "I001",
             DiagnosticCode::I002PortDefaulted => "I002",
         }
@@ -222,6 +226,7 @@ impl DiagnosticCode {
             DiagnosticCode::W036InvalidCors,
             DiagnosticCode::W037InvalidBuffering,
             DiagnosticCode::W038InvalidMiddleware,
+            DiagnosticCode::W039InvalidMirror,
             DiagnosticCode::I001PathDefaulted,
             DiagnosticCode::I002PortDefaulted,
         ]

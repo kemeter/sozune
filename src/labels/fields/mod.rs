@@ -10,6 +10,7 @@ pub mod host;
 pub mod in_flight_req;
 pub mod ip_allow_list;
 pub mod methods;
+pub mod mirror;
 pub mod path;
 pub mod plugin_config;
 pub mod plugins;

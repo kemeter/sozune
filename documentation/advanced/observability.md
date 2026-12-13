@@ -142,6 +142,22 @@ sum(rate(sozune_middleware_requests_total{class=~"4xx|5xx"}[5m]))
 
 Same scope as the histogram above: only requests through the middleware layer are counted.
 
+## Mirrors
+
+How the copies to each route's [mirrors](/documentation/routing/mirroring) ended. (since 0.17)
+
+| Metric | Type | Description |
+|---|---|---|
+| `sozune_mirror_copies_total{route="…",mirror="…",outcome="…"}` | counter | One series per route, mirror and outcome: `answered` (the mirror's response headers came back, whatever their status), `error` (no backend, a connection or protocol error), `timeout`, `busy` (not sent: 1024 copies were under way already) |
+
+`route` is the entrypoint's id, `mirror` the mirror's name (its service name with `mirrorOf`), or `unnamed` for the mirrors of a route that have none. A route's series are exported once it has a mirror, keep counting across reloads while the mirror stays configured, and are dropped once it is removed and its last copy has ended.
+
+```promql
+# Share of the copies a mirror did not answer
+sum by (route, mirror) (rate(sozune_mirror_copies_total{outcome!="answered"}[5m]))
+  / sum by (route, mirror) (rate(sozune_mirror_copies_total[5m]))
+```
+
 ## Sōzu worker bridge
 
 The Sōzu workers maintain their own counters and gauges (connections, HTTP requests, errors, bytes in/out, …). Sōzune polls them every **5 seconds** through the Sōzu command-channel and exposes the result alongside the static gauges.
@@ -188,7 +204,8 @@ The series are the ones `/metrics` serves, under the same names, so a collector 
 
 - the gauges (`sozune_entrypoints`, `sozune_backends`, `sozune_diagnostics`, `sozune_proxy_metric`, …), read from the live state at each push;
 - `sozune_middleware_request_duration_seconds`, a histogram with the same bucket bounds as the Prometheus one;
-- `sozune_middleware_requests_total`, a counter by status `class`.
+- `sozune_middleware_requests_total`, a counter by status `class`;
+- `sozune_mirror_copies_total`, a counter by `route`, `mirror` and `outcome`.
 
 The histogram is only sent once a request has gone through the middleware layer; the counter is sent from the first push, every class at zero. If the collector is unreachable, Sōzune logs the failed push and keeps serving traffic; the next push carries the up-to-date values.
 

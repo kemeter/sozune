@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{Request, Response, StatusCode, Uri};
+use axum::http::{HeaderValue, Request, Response, StatusCode, Uri};
 use axum::response::IntoResponse;
 use http_body_util::BodyExt;
 use std::net::SocketAddr;
@@ -14,6 +14,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use super::MiddlewareAppState;
 use super::chain::{self, RequestCtx};
 use super::diag;
+use super::mirror_metrics::CopyOutcome;
 use crate::model::HeaderDirection;
 
 /// `host` as the host of a URI or a socket address: an IPv6 literal in
@@ -506,8 +507,15 @@ pub async fn handle_proxy(
             // waits for none of them, and a mirror failing changes nothing.
             // The mirrors this request is copied to: the body kept is
             // copied whole, a streamed one part by part as it goes.
-            let copying: Vec<&super::MirrorTarget> =
-                route.mirrors.iter().filter(|m| m.copies_next()).collect();
+            let copying: Vec<&super::MirrorTarget> = route
+                .mirrors
+                .iter()
+                .filter(|m| m.copies_next(&parts.method))
+                .collect();
+            // One id for the copies of this request, whatever the client sent.
+            let copy_id = (!copying.is_empty())
+                .then(|| HeaderValue::from_str(&uuid::Uuid::new_v4().to_string()).ok())
+                .flatten();
             let mut streamed_copies = match &mut request_body {
                 RequestBody::Streamed(home) if !copying.is_empty() => {
                     match home.lock().ok().and_then(|mut body| {
@@ -533,9 +541,11 @@ pub async fn handle_proxy(
                 // Too many copies under way already: this one is dropped.
                 let Ok(permit) = super::mirror_permits().try_acquire_owned() else {
                     debug!("Mirror busy, request not copied");
+                    mirror.copies.count(CopyOutcome::Busy);
                     continue;
                 };
                 let Some((mirror_host, mirror_port)) = mirror.pick() else {
+                    mirror.copies.count(CopyOutcome::Error);
                     continue;
                 };
                 let Ok(mirror_uri) = format!(
@@ -543,11 +553,16 @@ pub async fn handle_proxy(
                     uri_host(mirror_host)
                 )
                 .parse::<Uri>() else {
+                    mirror.copies.count(CopyOutcome::Error);
                     continue;
                 };
                 let mut copy = parts.clone();
                 copy.uri = mirror_uri;
                 copy.version = version;
+                match &copy_id {
+                    Some(id) => copy.headers.insert(super::MIRROR_HEADER, id.clone()),
+                    None => copy.headers.remove(super::MIRROR_HEADER),
+                };
                 // A copy streamed with the request is timed as an attempt is:
                 // the client's turns left out.
                 let (copy_body, copy_sent) = if replayed.is_some() {
@@ -561,19 +576,26 @@ pub async fn handle_proxy(
                 let mirror_route = route.clone();
                 let mirror_backend = (mirror_host.clone(), *mirror_port);
                 let limit = timeout.unwrap_or(MIRROR_TIMEOUT);
+                let copies = std::sync::Arc::clone(&mirror.copies);
                 tokio::spawn(async move {
                     let _permit = permit;
                     let uri = copy.uri().to_string();
                     let sent = send_to(&mirror_state, &mirror_route, &mirror_backend, copy);
                     let expiry = attempt_expiry(copy_sent, tokio::time::Instant::now(), limit);
-                    tokio::select! {
-                        result = sent => {
-                            if let Err(e) = result {
+                    let outcome = tokio::select! {
+                        result = sent => match result {
+                            Ok(_) => CopyOutcome::Answered,
+                            Err(e) => {
                                 debug!("Mirror {} failed: {}", uri, e);
+                                CopyOutcome::Error
                             }
+                        },
+                        () = expiry => {
+                            debug!("Mirror {} timed out", uri);
+                            CopyOutcome::Timeout
                         }
-                        () = expiry => debug!("Mirror {} timed out", uri),
-                    }
+                    };
+                    copies.count(outcome);
                 });
             }
 
@@ -618,6 +640,8 @@ pub async fn handle_proxy(
                     route.edits_for(picked),
                     HeaderDirection::Request,
                 );
+                // Last, so no edit sets it again: only copies are marked.
+                attempt_parts.headers.remove(super::MIRROR_HEADER);
                 let Some((attempt_body, body_sent)) = request_body.take() else {
                     break;
                 };
@@ -1039,6 +1063,7 @@ async fn handle_websocket(
             route.edits_for(index),
             HeaderDirection::Request,
         );
+        headers.remove(super::MIRROR_HEADER);
         let mut upgrade_request = format!("GET {}{} HTTP/1.1\r\n", path, query);
         for (key, value) in &headers {
             if let Ok(v) = value.to_str() {

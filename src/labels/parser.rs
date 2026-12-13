@@ -203,6 +203,14 @@ fn build_entrypoint(
             Some(weight) => Backend::new(backend_ip, port).with_weight(weight),
             None => Backend::new(backend_ip, port),
         };
+        // Its share and methods ride in `mirrors`, backends left out:
+        // folding it into the route it names takes them from there.
+        let settings = super::fields::mirror::parse_mirror_settings(
+            labels,
+            &prefix,
+            service_name,
+            diagnostics,
+        )?;
         return Some(Entrypoint {
             id: format!("{protocol}_{service_name}"),
             backends: vec![backend],
@@ -210,6 +218,7 @@ fn build_entrypoint(
             protocol: Protocol::Http,
             config: EntrypointConfig {
                 mirror_of: Some(target),
+                mirrors: vec![settings],
                 ..Default::default()
             },
             source: None,

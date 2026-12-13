@@ -1,9 +1,7 @@
 use crate::labels::diagnostic::{Diagnostic, DiagnosticCode};
 use std::collections::HashMap;
 
-const KNOWN_METHODS: &[&str] = &[
-    "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE",
-];
+use crate::model::HTTP_METHODS as KNOWN_METHODS;
 
 /// Parse `<prefix>methods=GET,POST,PUT` into a deduplicated list of uppercase
 /// method names. Unknown verbs are dropped with a `W014` diagnostic.

@@ -11,6 +11,7 @@ mod grpc_web;
 mod h2c;
 pub mod in_flight_req;
 pub mod ip_allow_list;
+pub mod mirror_metrics;
 pub mod passive_health;
 mod proxy;
 pub mod rate_limit;
@@ -251,13 +252,22 @@ pub struct MiddlewareRoute {
     pub errors: Option<Arc<BackendErrors>>,
 }
 
-/// One of a route's mirrors: its backends, how to pick one, and which
-/// requests to copy.
+/// One of a route's mirrors: its backends, how to pick one, which requests
+/// to copy, and how its copies ended.
 pub struct MirrorTarget {
     pub backends: Vec<(String, u16)>,
     pub balancer: WeightedRoundRobin,
     fraction: Option<crate::model::MirrorFraction>,
+    /// Only requests with these methods are copied; all when `None`.
+    methods: Option<Vec<axum::http::Method>>,
+    pub copies: Arc<mirror_metrics::MirrorCopies>,
 }
+
+/// The header each copy to a mirror carries, set to an id the copies of one
+/// request share, so a mirror knows a request is a copy. Removed from the
+/// requests the route's own backends get: a client cannot make a request
+/// pass for a copy.
+pub const MIRROR_HEADER: &str = "x-sozune-mirror";
 
 /// How many copies to mirrors may be under way at once, all routes together:
 /// a slow mirror would otherwise hold a connection and a body for every
@@ -294,7 +304,8 @@ pub fn mirror_permits() -> Arc<tokio::sync::Semaphore> {
 }
 
 impl MirrorTarget {
-    fn new(mirror: &crate::model::Mirror) -> Self {
+    /// The mirror of the route `route`, counted under its name.
+    fn new(route: &str, mirror: &crate::model::Mirror) -> Self {
         let weights: Vec<u32> = mirror.backends.iter().map(|b| b.weight).collect();
         Self {
             backends: mirror
@@ -304,13 +315,44 @@ impl MirrorTarget {
                 .collect(),
             balancer: WeightedRoundRobin::new(&weights),
             fraction: mirror.fraction,
+            methods: mirror.methods.as_ref().map(|methods| {
+                methods
+                    .iter()
+                    .filter_map(|m| m.trim().to_ascii_uppercase().parse().ok())
+                    .collect()
+            }),
+            copies: mirror_metrics::copies_for(route, mirror.label()),
         }
     }
 
-    /// Whether to copy the next request: drawn at random, with a chance of
-    /// `numerator` in `denominator`. Without a state, so a route rebuilt on a
-    /// reload keeps copying its share from its first request.
-    pub fn copies_next(&self) -> bool {
+    /// The mirrors of `config` that can be served, on the route `route`;
+    /// each one that cannot is left out with a warning, the route and its
+    /// other mirrors serving all the same.
+    fn of_route(route: &str, config: &EntrypointConfig) -> Vec<Self> {
+        let (kept, refused) = crate::model::split_mirrors(&config.mirrors);
+        for (mirror, problem) in refused {
+            warn!(
+                "route `{}`: mirror `{}` left out, {}",
+                route,
+                mirror.label(),
+                problem
+            );
+        }
+        kept.into_iter().map(|m| Self::new(route, m)).collect()
+    }
+
+    /// Whether to copy the next request, of `method`: one of the mirror's
+    /// methods, then drawn at random, with a chance of `numerator` in
+    /// `denominator`. Without a state, so a route rebuilt on a reload keeps
+    /// copying its share from its first request.
+    pub fn copies_next(&self, method: &axum::http::Method) -> bool {
+        if self
+            .methods
+            .as_ref()
+            .is_some_and(|methods| !methods.contains(method))
+        {
+            return false;
+        }
         let Some(fraction) = self.fraction else {
             return true;
         };
@@ -409,12 +451,6 @@ impl MiddlewareRouteTable {
                 .or_default()
                 .push((path.map(PathMatch::from_config), Arc::clone(&route)));
         }
-    }
-
-    pub fn clear(&mut self) {
-        self.routes.clear();
-        self.patterns.clear();
-        self.by_cluster.clear();
     }
 
     /// The route of the entrypoint `cluster_id`, as named by [`ROUTE_HEADER`].
@@ -1213,7 +1249,7 @@ pub fn build_middleware_route(
         circuit_breaker,
         middlewares,
         rewrite_host: url_rewrite_host(config).map(str::to_string),
-        mirrors: config.mirrors.iter().map(MirrorTarget::new).collect(),
+        mirrors: MirrorTarget::of_route(cluster_id, config),
         failing_shares: config
             .failing_shares
             .map(|s| WeightedRoundRobin::new(&[s.forwarded, s.invalid, s.unavailable])),
@@ -1284,11 +1320,16 @@ mod route_key_tests {
     #[test]
     fn a_mirror_copies_its_fraction_of_the_requests() {
         let copies = |fraction: Option<crate::model::MirrorFraction>, requests: usize| {
-            let mirror = MirrorTarget::new(&crate::model::Mirror {
-                backends: Vec::new(),
-                fraction,
-            });
-            (0..requests).filter(|_| mirror.copies_next()).count()
+            let mirror = MirrorTarget::new(
+                "fraction",
+                &crate::model::Mirror {
+                    fraction,
+                    ..Default::default()
+                },
+            );
+            (0..requests)
+                .filter(|_| mirror.copies_next(&axum::http::Method::GET))
+                .count()
         };
         let fraction = |numerator, denominator| {
             Some(crate::model::MirrorFraction {
@@ -1299,13 +1340,58 @@ mod route_key_tests {
         assert_eq!(copies(None, 10), 10);
         assert_eq!(copies(fraction(0, 100), 1000), 0);
         assert_eq!(copies(fraction(100, 100), 1000), 1000);
-        // A numerator past the denominator copies every request.
-        assert_eq!(copies(fraction(5, 2), 1000), 1000);
         // About the share asked for, drawn at random.
         let copied = copies(fraction(20, 100), 10_000);
         assert!((1_500..=2_500).contains(&copied), "{copied}");
         let copied = copies(fraction(1, 3), 9_000);
         assert!((2_500..=3_500).contains(&copied), "{copied}");
+    }
+
+    #[test]
+    fn a_mirror_copies_only_its_methods() {
+        let mirror = MirrorTarget::new(
+            "methods",
+            &crate::model::Mirror {
+                methods: Some(vec!["get".into(), "HEAD".into()]),
+                ..Default::default()
+            },
+        );
+        assert!(mirror.copies_next(&axum::http::Method::GET));
+        assert!(mirror.copies_next(&axum::http::Method::HEAD));
+        assert!(!mirror.copies_next(&axum::http::Method::POST));
+    }
+
+    /// A mirror that cannot be served is left out; the route keeps its
+    /// other mirrors, and the first of two with one name.
+    #[test]
+    fn an_invalid_mirror_is_left_out_of_its_route() {
+        let mirror = |name: &str, fraction: Option<(u32, u32)>| crate::model::Mirror {
+            name: Some(name.into()),
+            fraction: fraction.map(|(numerator, denominator)| crate::model::MirrorFraction {
+                numerator,
+                denominator,
+            }),
+            backends: vec![crate::model::Backend::new(name, 80)],
+            ..Default::default()
+        };
+        let config = EntrypointConfig {
+            mirrors: vec![
+                mirror("ok", Some((1, 10))),
+                mirror("zero", Some((1, 0))),
+                mirror("above", Some((3, 2))),
+                mirror("ok", None),
+                mirror(crate::model::UNNAMED_MIRROR, None),
+                crate::model::Mirror {
+                    methods: Some(Vec::new()),
+                    ..mirror("none", None)
+                },
+                mirror("other", None),
+            ],
+            ..Default::default()
+        };
+        let kept = MirrorTarget::of_route("invalid-mirrors", &config);
+        let hosts: Vec<&str> = kept.iter().map(|m| m.backends[0].0.as_str()).collect();
+        assert_eq!(hosts, ["ok", "other"]);
     }
 
     /// A route over backends `b0`, `b1`… with these weights.
@@ -1770,9 +1856,6 @@ mod route_key_tests {
 
         assert_eq!(table.route_for_cluster("b").unwrap().cluster_id, "b");
         assert!(table.route_for_cluster("c").is_none());
-
-        table.clear();
-        assert!(table.route_for_cluster("b").is_none());
     }
 
     /// Sozu matches a wildcard or regex hostname and forwards the request with

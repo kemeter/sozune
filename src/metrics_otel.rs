@@ -199,6 +199,28 @@ fn register_instruments(meter: &Meter, state: &AppState) {
         })
         .build();
 
+    // Read at each push from the same counters `/metrics` renders: a mirror
+    // gone from the configuration, its copies ended, is observed no more.
+    meter
+        .u64_observable_counter("sozune_mirror_copies_total")
+        .with_description("Copies of requests to mirrors, by route, mirror and how they ended.")
+        .with_callback(|observer| {
+            use crate::middleware::mirror_metrics::{CopyOutcome, snapshot};
+            for counts in snapshot() {
+                for outcome in CopyOutcome::ALL {
+                    observer.observe(
+                        counts.get(outcome),
+                        &[
+                            KeyValue::new("route", counts.route.clone()),
+                            KeyValue::new("mirror", counts.mirror.clone()),
+                            KeyValue::new("outcome", outcome.as_str()),
+                        ],
+                    );
+                }
+            }
+        })
+        .build();
+
     let duration = meter
         .f64_histogram("sozune_middleware_request_duration_seconds")
         .with_description(
@@ -331,6 +353,38 @@ mod tests {
             ]
             .map(|(c, v)| (c.to_string(), v))
         );
+    }
+
+    #[test]
+    fn mirror_copies_are_exported_per_route_mirror_and_outcome() {
+        use crate::middleware::mirror_metrics::{CopyOutcome, copies_for};
+        let copies = copies_for("otel-mirror", "next");
+        copies.count(CopyOutcome::Timeout);
+        let state = crate::api::metrics::tests::empty_state();
+        let metrics = collect(&state);
+        let counter = metrics
+            .iter()
+            .flat_map(|rm| rm.scope_metrics())
+            .flat_map(|sm| sm.metrics())
+            .find(|m| m.name() == "sozune_mirror_copies_total")
+            .expect("counter exported");
+        let AggregatedMetrics::U64(MetricData::Sum(sum)) = counter.data() else {
+            panic!("expected a u64 sum");
+        };
+        let timeouts: Vec<u64> = sum
+            .data_points()
+            .filter(|p| {
+                let attrs: Vec<(String, String)> = p
+                    .attributes()
+                    .map(|kv| (kv.key.to_string(), kv.value.to_string()))
+                    .collect();
+                attrs.contains(&("route".into(), "otel-mirror".into()))
+                    && attrs.contains(&("outcome".into(), "timeout".into()))
+            })
+            .map(|p| p.value())
+            .collect();
+        assert_eq!(timeouts, [1]);
+        drop(copies);
     }
 
     #[test]
