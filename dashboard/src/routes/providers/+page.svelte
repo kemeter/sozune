@@ -1,6 +1,7 @@
 <script lang="ts">
   import ResourceTable from '$lib/ResourceTable.svelte';
-  import { listProviders, type Provider } from '$lib/api';
+  import { type Provider } from '$lib/api';
+  import { queries } from '$lib/queries';
 
   const columns = [
     { label: 'Provider' },
@@ -8,10 +9,11 @@
     { label: 'Entrypoints', align: 'right' as const }
   ];
 
-  // Counts come from live storage — refresh on the same cadence as Health.
-  async function load(): Promise<Provider[]> {
-    return (await listProviders()).providers;
-  }
+  // Counts come from live storage: polled on the same cadence as Health.
+  const query = {
+    ...queries.providers(),
+    select: (r: { providers: Provider[] }) => r.providers
+  };
 
   function statusOf(p: Provider): 'active' | 'disabled' | 'unconfigured' {
     if (p.enabled) return 'active';
@@ -35,7 +37,7 @@
   title="Providers"
   subtitle="Service discovery sources sōzune knows about"
   {columns}
-  {load}
+  {query}
   key={(p: Provider) => p.name}
   emptyText="No providers reported."
 >

@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation';
   import { setAuth, isAuthenticated } from '$lib/auth';
   import { getBaseUrl, setBaseUrl, validateCredentials } from '$lib/api';
+  import { resetCache } from '$lib/queries';
 
   let name = $state('');
   let password = $state('');
@@ -26,6 +27,8 @@
       setBaseUrl(baseUrl);
       const id = await validateCredentials(baseUrl, name, password);
       setAuth(id.name, password, id.role);
+      // Answers cached under another identity or API address are not valid.
+      void resetCache();
       goto('./');
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);

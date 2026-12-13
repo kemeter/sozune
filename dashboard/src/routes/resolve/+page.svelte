@@ -2,7 +2,6 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolveRoute, type Resolution } from '$lib/api';
-  import { isAuthenticated } from '$lib/auth';
 
   const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'CONNECT', 'TRACE'];
 
@@ -113,10 +112,6 @@
   }
 
   onMount(() => {
-    if (!isAuthenticated()) {
-      goto('./login');
-      return;
-    }
     // `run=0`: pre-filled but left to complete, e.g. a regex path that no
     // URL can be derived from.
     if (url && getParam('run', '1') !== '0') void run();

@@ -1,15 +1,10 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
-  import {
-    listEntrypoints,
-    listDiagnostics,
-    backendKey,
-    type Backend,
-    type Diagnostic,
-    type Entrypoint
-  } from '$lib/api';
-  import { isAuthenticated } from '$lib/auth';
+  import { createQuery } from '@tanstack/svelte-query';
+  import { backendKey, type Backend, type Entrypoint } from '$lib/api';
+  import { errorText, queries } from '$lib/queries';
+  import { timeAgo } from '$lib/utils';
 
   type ProtocolFilter = 'all' | 'Http' | 'Tcp' | 'Udp';
   type TlsFilter = 'all' | 'on' | 'off';
@@ -24,11 +19,19 @@
     return v ?? fallback;
   }
 
-  let entrypoints = $state<Entrypoint[]>([]);
-  let globalDiagnostics = $state<Diagnostic[]>([]);
-  let error = $state<string | null>(null);
-  let loading = $state(true);
-  let lastRefresh = $state<Date | null>(null);
+  const entrypointsQuery = createQuery(queries.entrypoints);
+  const diagnosticsQuery = createQuery(queries.diagnostics);
+  let entrypoints = $derived(entrypointsQuery.data ?? []);
+  let globalDiagnostics = $derived(diagnosticsQuery.data?.global ?? []);
+  let error = $derived(errorText(entrypointsQuery.error ?? diagnosticsQuery.error));
+  let loading = $derived(entrypointsQuery.isPending);
+  let lastRefresh = $derived(
+    entrypointsQuery.dataUpdatedAt ? new Date(entrypointsQuery.dataUpdatedAt) : null
+  );
+
+  function refresh() {
+    return Promise.all([entrypointsQuery.refetch(), diagnosticsQuery.refetch()]);
+  }
 
   /** Filter state is driven by the URL so links can deep-link a pre-filtered
    *  view (e.g. /entrypoints?source=docker) and reload/share keeps filters. */
@@ -38,8 +41,6 @@
   let tlsFilter = $state<TlsFilter>(getParam('tls', 'all') as TlsFilter);
   let healthFilter = $state<HealthFilter>(getParam('health', 'all') as HealthFilter);
   let diagFilter = $state<DiagFilter>(getParam('diag', 'all') as DiagFilter);
-
-  let poll: ReturnType<typeof setInterval> | null = null;
 
   /** Push the current filter state back into the URL. `replaceState` keeps
    *  the browser back button useful — it goes "to where I came from", not
@@ -205,45 +206,16 @@
     return ep.backends.filter((b) => isBackendDown(ep, b)).length;
   }
 
-  async function load(silent = false) {
-    if (!silent) loading = true;
-    try {
-      const [eps, diags] = await Promise.all([listEntrypoints(), listDiagnostics()]);
-      entrypoints = eps;
-      globalDiagnostics = diags.global ?? [];
-      error = null;
-      lastRefresh = new Date();
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      loading = false;
-    }
-  }
-
   onMount(() => {
-    if (!isAuthenticated()) {
-      goto('./login');
-      return;
-    }
-    void load();
-    poll = setInterval(() => void load(true), 5000);
     window.addEventListener('click', closeDiagPopover);
     window.addEventListener('keydown', closeDiagPopoverOnEscape);
   });
 
   onDestroy(() => {
-    if (poll) clearInterval(poll);
     window.removeEventListener('click', closeDiagPopover);
     window.removeEventListener('keydown', closeDiagPopoverOnEscape);
   });
 
-  function timeAgo(d: Date | null): string {
-    if (!d) return '';
-    const s = Math.floor((Date.now() - d.getTime()) / 1000);
-    if (s < 5) return 'just now';
-    if (s < 60) return `${s}s ago`;
-    return `${Math.floor(s / 60)}m ago`;
-  }
 </script>
 
 <header class="page-header">
@@ -255,7 +227,7 @@
     {#if lastRefresh}
       <span class="refresh-meta">updated {timeAgo(lastRefresh)}</span>
     {/if}
-    <button class="btn-secondary" onclick={() => load()} disabled={loading}>
+    <button class="btn-secondary" onclick={refresh} disabled={loading}>
       {loading ? 'loading…' : 'Refresh'}
     </button>
   </div>

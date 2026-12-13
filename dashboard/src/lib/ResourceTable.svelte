@@ -1,28 +1,28 @@
-<script lang="ts" generics="T">
+<script lang="ts" generics="T, D, K extends readonly unknown[]">
   /**
    * The list-page shell shared by the resource listings: page header with an
    * optional refresh control, error and empty states, and the table itself —
-   * plus the load-and-poll lifecycle.
+   * plus the query that loads and polls the list.
    *
    * Pages own their columns and cells (via the `row` snippet) and anything
    * specific that sits between the header and the table (stat cards, filters)
    * via the `beforeTable` snippet. Everything that was duplicated verbatim
    * across the listing pages lives here instead.
    */
-  import { onDestroy, onMount } from 'svelte';
   import type { Snippet } from 'svelte';
+  import { createQuery, type CreateQueryOptions } from '@tanstack/svelte-query';
+  import { errorText } from '$lib/queries';
+  import { timeAgo } from '$lib/utils';
 
   interface Props {
     title: string;
     subtitle: string;
     /** Column headers, in order. `align: 'right'` gets tabular numerals. */
     columns: Array<{ label: string; align?: 'right' }>;
-    /** Fetches the full list; re-run on refresh and on every poll tick. */
-    load: () => Promise<T[]>;
+    /** The query of the full list, from `queries` in `$lib/queries`. */
+    query: CreateQueryOptions<D, Error, T[], K>;
     /** Stable key per item, for keyed `{#each}`. */
     key: (item: T) => string;
-    /** Poll interval in ms; `0` disables polling. */
-    pollMs?: number;
     /** Show the header's Refresh button and "updated …" marker. */
     refreshable?: boolean;
     /** One `<tr>` per item. */
@@ -37,53 +37,19 @@
     title,
     subtitle,
     columns,
-    load,
+    query,
     key,
-    pollMs = 5000,
     refreshable = true,
     row,
     emptyText = 'Nothing to show.',
     beforeTable
   }: Props = $props();
 
-  let items = $state<T[]>([]);
-  let loading = $state(true);
-  let errorMsg = $state<string | null>(null);
-  let lastFetch = $state<Date | null>(null);
-  let poll: ReturnType<typeof setInterval> | null = null;
-
-  export async function refresh(): Promise<void> {
-    try {
-      items = await load();
-      errorMsg = null;
-    } catch (e) {
-      errorMsg = e instanceof Error ? e.message : String(e);
-    } finally {
-      loading = false;
-      lastFetch = new Date();
-    }
-  }
-
-  function timeAgo(d: Date | null): string {
-    if (!d) return '';
-    const s = Math.floor((Date.now() - d.getTime()) / 1000);
-    if (s < 5) return 'just now';
-    if (s < 60) return `${s}s ago`;
-    return `${Math.floor(s / 60)}m ago`;
-  }
-
-  onMount(() => {
-    void refresh();
-    if (pollMs > 0) {
-      poll = setInterval(() => void refresh(), pollMs);
-    }
-  });
-
-  onDestroy(() => {
-    if (poll) {
-      clearInterval(poll);
-    }
-  });
+  const list = createQuery(() => query);
+  let items = $derived(list.data ?? []);
+  let loading = $derived(list.isPending);
+  let errorMsg = $derived(errorText(list.error));
+  let lastFetch = $derived(list.dataUpdatedAt ? new Date(list.dataUpdatedAt) : null);
 </script>
 
 <header class="page-header">
@@ -96,7 +62,7 @@
       {#if lastFetch}
         <span class="refresh-meta">updated {timeAgo(lastFetch)}</span>
       {/if}
-      <button class="btn-secondary" onclick={refresh} disabled={loading}>
+      <button class="btn-secondary" onclick={() => list.refetch()} disabled={loading}>
         {loading ? 'loading…' : 'Refresh'}
       </button>
     </div>
