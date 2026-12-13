@@ -6019,8 +6019,8 @@ fn rule_mirrors(
                     namespace, route_name, rule_index, m.name, reason
                 );
                 return Mirror {
-                    backends: Vec::new(),
                     fraction,
+                    ..Mirror::default()
                 };
             }
             let target_ns = m.namespace.as_deref().unwrap_or(namespace);
@@ -6035,7 +6035,11 @@ fn rule_mirrors(
                     }])
                 })
                 .unwrap_or_default();
-            Mirror { backends, fraction }
+            Mirror {
+                backends,
+                fraction,
+                ..Mirror::default()
+            }
         })
         .collect()
 }
@@ -13560,7 +13564,7 @@ mod tests {
         let mut eps = eps;
         eps[0].config.mirrors = vec![crate::model::Mirror {
             backends: vec![Backend::new("10.0.0.9", 80)],
-            fraction: None,
+            ..Default::default()
         }];
         assert!(crate::middleware::needs_middleware(&eps[0]));
         let (outcome, kept) = grpc_entrypoints(RouteOutcome::Accepted, eps);

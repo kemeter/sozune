@@ -503,12 +503,96 @@ pub struct FailingShares {
 
 /// Where a route's requests are copied to: one of `backends`, picked by
 /// weight, gets each of them, or the share `fraction` says.
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
 pub struct Mirror {
+    /// What the mirror is called in metrics and logs; unique among the
+    /// route's mirrors. Unnamed mirrors are counted together, as
+    /// [`UNNAMED_MIRROR`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub backends: Vec<Backend>,
     /// The share of the requests copied; all of them when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fraction: Option<MirrorFraction>,
+    /// Only requests with one of these methods are copied; all of them when
+    /// `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub methods: Option<Vec<String>>,
+}
+
+/// The name unnamed mirrors are counted under, which no mirror may take.
+pub const UNNAMED_MIRROR: &str = "unnamed";
+
+/// The HTTP methods a route or a mirror can be limited to.
+pub const HTTP_METHODS: &[&str] = &[
+    "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE",
+];
+
+impl Mirror {
+    /// What the mirror is called in metrics and logs.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(UNNAMED_MIRROR)
+    }
+
+    /// Why the mirror cannot be served, if it cannot. Served anyway, it would
+    /// copy requests its configuration does not ask for.
+    pub fn problem(&self) -> Option<String> {
+        if self.name.as_deref() == Some(UNNAMED_MIRROR) {
+            return Some(format!("the name `{UNNAMED_MIRROR}` is reserved"));
+        }
+        if self
+            .name
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            return Some("the name is empty".to_string());
+        }
+        if let Some(fraction) = self.fraction {
+            if fraction.denominator == 0 {
+                return Some("the fraction's denominator is 0".to_string());
+            }
+            if fraction.numerator > fraction.denominator {
+                return Some(format!(
+                    "the fraction {}/{} is above 1",
+                    fraction.numerator, fraction.denominator
+                ));
+            }
+        }
+        if let Some(methods) = &self.methods {
+            if methods.is_empty() {
+                return Some("the method list is empty, so nothing would be copied".to_string());
+            }
+            if let Some(unknown) = methods.iter().find(|m| {
+                !HTTP_METHODS
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(m.trim()))
+            }) {
+                return Some(format!("`{unknown}` is not an HTTP method"));
+            }
+        }
+        None
+    }
+}
+
+/// The mirrors of a route that can be served, and each one that cannot with
+/// why: a mirror refused leaves the route and its other mirrors serving.
+/// Of two mirrors with the same name, the first is kept.
+pub fn split_mirrors(mirrors: &[Mirror]) -> (Vec<&Mirror>, Vec<(&Mirror, String)>) {
+    let mut kept: Vec<&Mirror> = Vec::new();
+    let mut refused = Vec::new();
+    for mirror in mirrors {
+        let problem = mirror.problem().or_else(|| {
+            let name = mirror.name.as_deref()?;
+            kept.iter()
+                .any(|k| k.name.as_deref() == Some(name))
+                .then(|| format!("another mirror of the route is named `{name}`"))
+        });
+        match problem {
+            Some(problem) => refused.push((mirror, problem)),
+            None => kept.push(mirror),
+        }
+    }
+    (kept, refused)
 }
 
 /// `numerator` requests out of every `denominator`.

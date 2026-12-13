@@ -108,6 +108,9 @@ pub(crate) struct ProxyMetrics {
     /// class (`1xx`/`2xx`/`3xx`/`4xx`/`5xx`/`other`). Same scope caveat as the
     /// latency histogram.
     middleware_requests_by_status: HashMap<&'static str, u64>,
+    /// How the copies to each route's mirrors ended, one entry per route and
+    /// mirror still configured or still copying.
+    pub(crate) mirror_copies: Vec<crate::middleware::mirror_metrics::CopiesSnapshot>,
 }
 
 /// JSON shape of the request-latency histogram. The Prometheus renderer emits
@@ -247,6 +250,7 @@ impl ProxyMetrics {
             metrics,
             middleware_request_duration_seconds,
             middleware_requests_by_status,
+            mirror_copies: crate::middleware::mirror_metrics::snapshot(),
         }
     }
 }
@@ -348,8 +352,47 @@ fn render_prom(snap: &Snapshot) -> String {
 
     render_request_duration(&mut out, &snap.proxy.middleware_request_duration_seconds);
     render_requests_by_status(&mut out, &snap.proxy.middleware_requests_by_status);
+    render_mirror_copies(&mut out, &snap.proxy.mirror_copies);
 
     out
+}
+
+/// Render the copies to mirrors, one series per route, mirror and outcome.
+/// Emitted only once a route has a mirror.
+fn render_mirror_copies(
+    out: &mut String,
+    copies: &[crate::middleware::mirror_metrics::CopiesSnapshot],
+) {
+    use crate::middleware::mirror_metrics::CopyOutcome;
+    if copies.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "# HELP sozune_mirror_copies_total Copies of requests to mirrors, by route, mirror and how they ended."
+    );
+    let _ = writeln!(out, "# TYPE sozune_mirror_copies_total counter");
+    for counts in copies {
+        for outcome in CopyOutcome::ALL {
+            let _ = writeln!(
+                out,
+                "sozune_mirror_copies_total{{route=\"{}\",mirror=\"{}\",outcome=\"{}\"}} {}",
+                escape_label_value(&counts.route),
+                escape_label_value(&counts.mirror),
+                outcome.as_str(),
+                counts.get(outcome)
+            );
+        }
+    }
+}
+
+/// A label value as the Prometheus text format writes it: backslash, double
+/// quote and line feed escaped.
+fn escape_label_value(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
 }
 
 /// Render the per-status-class request counter as a labelled Prometheus
@@ -683,6 +726,41 @@ pub(crate) mod tests {
         assert!(body.contains("sozune_middleware_requests_total{class=\"4xx\"} 1"));
         assert!(body.contains("sozune_middleware_requests_total{class=\"5xx\"} 1"));
         assert!(body.contains("sozune_middleware_requests_total{class=\"1xx\"} 0"));
+    }
+
+    #[test]
+    fn mirror_copies_rendered_per_route_mirror_and_outcome() {
+        use crate::middleware::mirror_metrics::{CopyOutcome, copies_for};
+        let copies = copies_for("metrics-\"web\"", "next");
+        copies.count(CopyOutcome::Answered);
+        copies.count(CopyOutcome::Answered);
+        copies.count(CopyOutcome::Busy);
+        let state = empty_state();
+        let body = render_prom(&Snapshot::collect(&state));
+        assert!(body.contains("# TYPE sozune_mirror_copies_total counter"));
+        let series = |outcome: &str| {
+            format!(
+                "sozune_mirror_copies_total{{route=\"metrics-\\\"web\\\"\",mirror=\"next\",outcome=\"{outcome}\"}}"
+            )
+        };
+        assert!(
+            body.contains(&format!("{} 2", series("answered"))),
+            "{body}"
+        );
+        assert!(body.contains(&format!("{} 1", series("busy"))));
+        assert!(body.contains(&format!("{} 0", series("timeout"))));
+
+        let json = serde_json::to_value(Snapshot::collect(&state)).unwrap();
+        let entry = json["proxy"]["mirror_copies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["route"] == "metrics-\"web\"")
+            .cloned()
+            .expect("the route's mirror");
+        assert_eq!(entry["mirror"], "next");
+        assert_eq!(entry["answered"], 2);
+        assert_eq!(entry["busy"], 1);
     }
 
     #[test]

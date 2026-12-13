@@ -917,6 +917,29 @@ fn reject_invalid_match_regex(
     ))
 }
 
+/// Reject a mirror that cannot be served: an unusable fraction or method
+/// list, or a name taken. Left out at serving time, it would be dropped
+/// without the caller knowing.
+fn reject_invalid_mirror(
+    config: &crate::model::EntrypointConfig,
+) -> Option<(StatusCode, Json<serde_json::Value>)> {
+    let (_, refused) = crate::model::split_mirrors(&config.mirrors);
+    let (mirror, problem) = refused.into_iter().next()?;
+    warn!(
+        "refusing entrypoint: mirror `{}`: {}",
+        mirror.label(),
+        problem
+    );
+    Some((
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "error": "invalid mirror",
+            "mirror": mirror.name,
+            "reason": problem,
+        })),
+    ))
+}
+
 /// Warn of a basic-auth user whose hash Sōzu cannot read. It is never
 /// authenticated, so the route stays closed and is accepted as is.
 fn warn_unrecognized_basic_auth(config: &crate::model::EntrypointConfig) {
@@ -934,6 +957,7 @@ async fn create_entrypoint(
 ) -> (StatusCode, Json<serde_json::Value>) {
     if let Some(refusal) = reject_unroutable_hostname(&payload.config)
         .or_else(|| reject_invalid_match_regex(&payload.config))
+        .or_else(|| reject_invalid_mirror(&payload.config))
     {
         return refusal;
     }
@@ -986,6 +1010,7 @@ async fn update_entrypoint(
 ) -> (StatusCode, Json<serde_json::Value>) {
     if let Some(refusal) = reject_unroutable_hostname(&payload.config)
         .or_else(|| reject_invalid_match_regex(&payload.config))
+        .or_else(|| reject_invalid_mirror(&payload.config))
     {
         return refusal;
     }
@@ -1590,6 +1615,56 @@ config_file: { enabled: true }
                 .await
                 .unwrap();
             assert_eq!(response.status(), status, "{field} `{regex}`");
+        }
+    }
+
+    /// A mirror that cannot be served is refused, not dropped without the
+    /// caller knowing.
+    #[tokio::test]
+    async fn creating_an_entrypoint_refuses_an_invalid_mirror() {
+        let state = test_state();
+        let app = test_app(state.clone());
+        let backend = serde_json::json!([{ "address": "10.0.0.9", "port": 8080 }]);
+
+        for (mirrors, status) in [
+            (
+                serde_json::json!([{ "backends": backend, "fraction": { "numerator": 1, "denominator": 0 } }]),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                serde_json::json!([{ "backends": backend, "methods": ["GET", "FETCH"] }]),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                serde_json::json!([
+                    { "name": "next", "backends": backend },
+                    { "name": "next", "backends": backend }
+                ]),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                serde_json::json!([{ "name": "unnamed", "backends": backend }]),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                serde_json::json!([{ "name": "next", "backends": backend, "methods": ["GET"] }]),
+                StatusCode::CREATED,
+            ),
+        ] {
+            let mut payload = sample_entrypoint_json();
+            payload["config"]["mirrors"] = mirrors.clone();
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/entrypoints")
+                        .header("authorization", admin_auth())
+                        .header("content-type", "application/json")
+                        .body(Body::from(payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{mirrors}");
         }
     }
 

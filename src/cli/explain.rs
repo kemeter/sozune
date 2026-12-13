@@ -449,6 +449,16 @@ const ENTRIES: &[Entry] = &[
         ),
     },
     Entry {
+        code: "W039",
+        title: "Invalid mirror label",
+        cause: "A mirror service's `mirrorFraction` is not `N/D` with `N` at most `D` and `D` above 0, or its `mirrorMethods` lists no method or one that is not an HTTP method.",
+        effect: "The service mirrors nothing: copying more requests than its labels ask for could send writes to it. The route it names keeps serving.",
+        fix: "Give the share as `N/D` and the methods as a comma-separated list.",
+        example: Some(
+            "sozune.http.app-next.mirrorOf=app\nsozune.http.app-next.mirrorFraction=1/10\nsozune.http.app-next.mirrorMethods=GET,HEAD",
+        ),
+    },
+    Entry {
         code: "I001",
         title: "Path defaulted",
         cause: "No `sozune.http.<name>.path` label was provided.",

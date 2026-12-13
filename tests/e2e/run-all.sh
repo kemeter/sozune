@@ -492,8 +492,8 @@ services:
       - "sozune.http.regexversion.matchHeadersRegex.X-Version=v[0-9]+"
       - "sozune.network=${COMPOSE_PROJECT}_default"
 
-  # svc-mirror-shadow gets a copy of each request of svc-mirrored, and logs
-  # its request line.
+  # svc-mirror-shadow gets a copy of each GET of svc-mirrored, and logs its
+  # request line and its x-sozune-mirror header.
   # whoami: "POST /health" with a status sets what "GET /health" answers.
   # Its errors are replaced by a page of the route's (40-backend-error-pages.sh).
   svc-backend-errors:
@@ -672,16 +672,20 @@ services:
 
   svc-mirror-shadow:
     image: alpine
+    configs:
+      - source: mirror-shadow
+        target: /shadow.sh
     command:
       - sh
       - -c
       - "i() { apk add --no-cache socat >/dev/null 2>&1; }; { i || { sleep 2; i; } || { sleep 5; i; }; } &&
-         exec socat TCP-LISTEN:8080,fork,reuseaddr
-           SYSTEM:'head -1 >&2; printf \"HTTP/1.1 200 OK\\r\\nContent-Length: 0\\r\\n\\r\\n\"'"
+         exec socat TCP-LISTEN:8080,fork,reuseaddr SYSTEM:'sh /shadow.sh'"
     labels:
       - "sozune.enable=true"
       - "sozune.http.mirroredshadow.mirrorOf=mirrored"
       - "sozune.http.mirroredshadow.port=8080"
+      - "sozune.http.mirroredshadow.mirrorMethods=GET"
+      - "sozune.http.mirroredshadow.mirrorFraction=1/1"
       - "sozune.network=${COMPOSE_PROJECT}_default"
 
   svc-query-regex:
@@ -1009,6 +1013,20 @@ services:
       - "sozune.network=${COMPOSE_PROJECT}_default"
 
 configs:
+  # Logs a request's line and its x-sozune-mirror header, then answers 200.
+  # Read line by line, to the blank line ending the headers: sed would read
+  # past it and wait on a kept-alive connection.
+  mirror-shadow:
+    content: |
+      read -r request
+      echo "\$\$request" >&2
+      while IFS= read -r line; do
+        case "\$\$line" in
+          ''|?) break ;;
+          x-sozune-mirror:*) echo "\$\$line" >&2 ;;
+        esac
+      done
+      printf 'HTTP/1.1 200 OK\\r\\nContent-Length: 0\\r\\n\\r\\n'
   h2c-nginx:
     content: |
       server {
