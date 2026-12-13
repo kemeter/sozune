@@ -1,13 +1,12 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
-  import { goto } from '$app/navigation';
-  import { listCertificates, type Certificate, type CertStatus } from '$lib/api';
-  import { isAuthenticated } from '$lib/auth';
+  import { createQuery } from '@tanstack/svelte-query';
+  import { type Certificate, type CertStatus } from '$lib/api';
+  import { errorText, queries } from '$lib/queries';
 
-  let certs = $state<Certificate[]>([]);
-  let loading = $state(true);
-  let error = $state<string | null>(null);
-  let poll: ReturnType<typeof setInterval> | null = null;
+  const query = createQuery(queries.certificates);
+  let certs = $derived(query.data?.certificates ?? []);
+  let loading = $derived(query.isPending);
+  let error = $derived(errorText(query.error));
 
   function fmtDate(epochSeconds: number): string {
     return new Date(epochSeconds * 1000).toLocaleDateString(undefined, {
@@ -44,31 +43,6 @@
     valid: certs.filter((c) => c.status === 'valid').length,
     expiring: certs.filter((c) => c.status === 'expiring').length,
     expired: certs.filter((c) => c.status === 'expired').length
-  });
-
-  async function load(silent = false) {
-    if (!silent) loading = true;
-    try {
-      certs = (await listCertificates()).certificates;
-      error = null;
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      loading = false;
-    }
-  }
-
-  onMount(() => {
-    if (!isAuthenticated()) {
-      goto('./login');
-      return;
-    }
-    void load();
-    poll = setInterval(() => void load(true), 10000);
-  });
-
-  onDestroy(() => {
-    if (poll) clearInterval(poll);
   });
 </script>
 

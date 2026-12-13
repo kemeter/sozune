@@ -1,63 +1,38 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
-  import { goto } from '$app/navigation';
-  import {
-    listEntrypoints,
-    listDiagnostics,
-    listProviders,
-    getConfig,
-    getMetrics,
-    type ConfigView,
-    type Entrypoint,
-    type MetricsView,
-    type Provider,
-    type Diagnostic
-  } from '$lib/api';
-  import { isAuthenticated } from '$lib/auth';
+  import { createQuery, useIsFetching } from '@tanstack/svelte-query';
+  import { errorText, queries } from '$lib/queries';
+  import { timeAgo } from '$lib/utils';
 
-  let entrypoints = $state<Entrypoint[]>([]);
-  let providers = $state<Provider[]>([]);
-  let globalDiagnostics = $state<Diagnostic[]>([]);
-  let config = $state<ConfigView | null>(null);
-  let metrics = $state<MetricsView | null>(null);
-  /** `firstLoad` distinguishes "never loaded anything yet" from "polling on
-   *  top of cached data". The latter must keep the old payload visible so the
-   *  UI doesn't flicker back to zeros on every 5 s refresh. */
-  let firstLoad = $state(true);
-  let refreshing = $state(false);
-  let error = $state<string | null>(null);
-  let lastRefresh = $state<Date | null>(null);
-  let poll: ReturnType<typeof setInterval> | null = null;
+  const entrypointsQuery = createQuery(queries.entrypoints);
+  const providersQuery = createQuery(queries.providers);
+  const diagnosticsQuery = createQuery(queries.diagnostics);
+  // `/config` failing (an older API without it) is "no config" rather than a
+  // page-wide error.
+  const configQuery = createQuery(queries.config);
+  // `/metrics` is unauthenticated and may take a worker-poll cycle to populate
+  // the proxy section. Failure or empty proxy → we just hide the live
+  // counters rather than fail the page.
+  const metricsQuery = createQuery(queries.metrics);
+  const fetching = useIsFetching();
 
-  async function load() {
-    refreshing = true;
-    try {
-      const [eps, prov, diag, cfg, met] = await Promise.all([
-        listEntrypoints(),
-        listProviders(),
-        listDiagnostics(),
-        // `/config` failing (an older API without it) is "no config"
-        // rather than a page-wide error.
-        getConfig().catch(() => null),
-        // `/metrics` is unauthenticated and may take a worker-poll cycle to
-        // populate the proxy section. Failure or empty proxy → we just hide
-        // the live counters rather than fail the page.
-        getMetrics().catch(() => null)
-      ]);
-      entrypoints = eps;
-      providers = prov.providers ?? [];
-      globalDiagnostics = diag.global ?? [];
-      config = cfg;
-      metrics = met;
-      error = null;
-      lastRefresh = new Date();
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      refreshing = false;
-      firstLoad = false;
-    }
-  }
+  // A failed poll keeps the last payload on screen, so the UI doesn't flicker
+  // back to zeros; only the error banner tells.
+  let entrypoints = $derived(entrypointsQuery.data ?? []);
+  let providers = $derived(providersQuery.data?.providers ?? []);
+  let globalDiagnostics = $derived(diagnosticsQuery.data?.global ?? []);
+  let config = $derived(configQuery.isError ? null : (configQuery.data ?? null));
+  let metrics = $derived(metricsQuery.isError ? null : (metricsQuery.data ?? null));
+  /** "Never loaded anything yet", as opposed to polling on top of cached data. */
+  let firstLoad = $derived(
+    entrypointsQuery.isPending || providersQuery.isPending || diagnosticsQuery.isPending
+  );
+  let refreshing = $derived(fetching.current > 0);
+  let error = $derived(
+    errorText(entrypointsQuery.error ?? providersQuery.error ?? diagnosticsQuery.error)
+  );
+  let lastRefresh = $derived(
+    entrypointsQuery.dataUpdatedAt ? new Date(entrypointsQuery.dataUpdatedAt) : null
+  );
 
   /** Pick a metric value defensively. Sōzu's keys vary across versions; we
    *  accept a handful of candidates and return the first one present. */
@@ -109,19 +84,6 @@
     if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
     return `${(n / 1_000_000).toFixed(1)}M`;
   }
-
-  onMount(() => {
-    if (!isAuthenticated()) {
-      goto('./login');
-      return;
-    }
-    void load();
-    poll = setInterval(() => void load(), 5000);
-  });
-
-  onDestroy(() => {
-    if (poll) clearInterval(poll);
-  });
 
   /** Listener inventory, sourced from `/config` when available so we never
    *  lie about ports. Falls back to the documented defaults only on the first
@@ -255,14 +217,6 @@
     return `${Math.floor(secs / 86400)}d`;
   }
 
-  function timeAgo(d: Date | null): string {
-    if (!d) return '';
-    const s = Math.floor((Date.now() - d.getTime()) / 1000);
-    if (s < 5) return 'just now';
-    if (s < 60) return `${s}s ago`;
-    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-    return `${Math.floor(s / 3600)}h ago`;
-  }
 
   const enabledProviders = $derived(providers.filter((p) => p.configured));
 
@@ -339,7 +293,7 @@
 
   {#if firstLoad}
     <!-- Skeleton: only shown until the first payload lands. After that, the
-         poll cycle re-runs `load()` but the previous values stay on screen. -->
+         poll cycle refetches but the previous values stay on screen. -->
     <section class="grid">
       {#each Array(8) as _}
         <article class="card card-skeleton">

@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
   import { page } from '$app/state';
-  import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { getEntrypoint, backendKey, type Backend, type Entrypoint } from '$lib/api';
-  import { isAuthenticated } from '$lib/auth';
+  import { createQuery } from '@tanstack/svelte-query';
+  import { backendKey, type Backend, type Entrypoint } from '$lib/api';
+  import { errorText, queries } from '$lib/queries';
+  import { timeAgo } from '$lib/utils';
 
-  let entrypoint = $state<Entrypoint | null>(null);
+  const id = $derived(page.params.id ?? '');
+  const query = createQuery(() => ({ ...queries.entrypoint(id), enabled: id !== '' }));
+  let entrypoint = $derived(query.data ?? null);
 
   /** The route tester, pre-filled with a request this route serves: its first
    *  literal hostname (a regex one cannot be turned into a URL; a wildcard is
@@ -64,12 +66,9 @@
     if (needsInput) params.set('run', '0');
     return `/resolve?${params}`;
   });
-  let loading = $state(true);
-  let error = $state<string | null>(null);
-  let lastRefresh = $state<Date | null>(null);
-  let poll: ReturnType<typeof setInterval> | null = null;
-
-  const id = $derived(page.params.id ?? '');
+  let loading = $derived(query.isPending);
+  let error = $derived(errorText(query.error));
+  let lastRefresh = $derived(query.dataUpdatedAt ? new Date(query.dataUpdatedAt) : null);
 
   function isBackendDown(ep: Entrypoint, backend: Backend): boolean {
     const key = backendKey(backend);
@@ -83,53 +82,6 @@
     const key = backendKey(backend);
     const u = (ep.unhealthy_backends ?? []).find((x) => x.address === key);
     return u ? { kind: u.kind, message: u.message, inRotation: u.in_rotation } : null;
-  }
-
-  async function load(silent = false) {
-    if (!id) {
-      return;
-    }
-    if (!silent) {
-      loading = true;
-    }
-    try {
-      entrypoint = await getEntrypoint(id);
-      error = null;
-      lastRefresh = new Date();
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      loading = false;
-    }
-  }
-
-  onMount(() => {
-    if (!isAuthenticated()) {
-      goto('./login');
-      return;
-    }
-    void load();
-    poll = setInterval(() => void load(true), 5000);
-  });
-
-  onDestroy(() => {
-    if (poll) {
-      clearInterval(poll);
-    }
-  });
-
-  function timeAgo(d: Date | null): string {
-    if (!d) {
-      return '';
-    }
-    const s = Math.floor((Date.now() - d.getTime()) / 1000);
-    if (s < 5) {
-      return 'just now';
-    }
-    if (s < 60) {
-      return `${s}s ago`;
-    }
-    return `${Math.floor(s / 60)}m ago`;
   }
 </script>
 
@@ -146,7 +98,7 @@
     {#if testUrl}
       <a class="btn-secondary" href={testUrl}>Test a request</a>
     {/if}
-    <button class="btn-secondary" onclick={() => load()} disabled={loading}>
+    <button class="btn-secondary" onclick={() => query.refetch()} disabled={loading}>
       {loading ? 'loading…' : 'Refresh'}
     </button>
   </div>

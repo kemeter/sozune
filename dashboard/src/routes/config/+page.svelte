@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { goto } from '$app/navigation';
-  import { getConfig, type ConfigView } from '$lib/api';
-  import { isAuthenticated } from '$lib/auth';
+  import { createQuery } from '@tanstack/svelte-query';
+  import { errorText, queries } from '$lib/queries';
 
-  let config = $state<ConfigView | null>(null);
-  let error = $state<string | null>(null);
-  let loading = $state(true);
+  // Read on demand, not polled: it only changes with a restart. The shell
+  // polls the same query for the version, which keeps it fresh anyway.
+  const query = createQuery(() => ({ ...queries.config(), refetchInterval: false as const }));
+  let config = $derived(query.data ?? null);
+  let error = $derived(errorText(query.error));
+  let loading = $derived(query.isPending);
 
   /** A resolver as `/config` describes it: tagged by its challenge. */
   type Resolver = {
@@ -84,26 +85,6 @@
         ]
       : []
   );
-
-  async function load() {
-    loading = true;
-    try {
-      config = await getConfig();
-      error = null;
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      loading = false;
-    }
-  }
-
-  onMount(() => {
-    if (!isAuthenticated()) {
-      goto('./login');
-      return;
-    }
-    void load();
-  });
 </script>
 
 <header class="page-header">
@@ -118,7 +99,7 @@
     {#if config}
       <span class="refresh-meta mono">v{config.version}</span>
     {/if}
-    <button class="btn-secondary" onclick={() => load()} disabled={loading}>
+    <button class="btn-secondary" onclick={() => query.refetch()} disabled={loading}>
       {loading ? 'loading…' : 'Refresh'}
     </button>
   </div>

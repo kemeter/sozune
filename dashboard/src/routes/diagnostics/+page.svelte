@@ -1,23 +1,26 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
-  import {
-    listDiagnostics,
-    listEntrypoints,
-    type Diagnostic,
-    type DiagnosticsResponse,
-    type Entrypoint
-  } from '$lib/api';
-  import { isAuthenticated } from '$lib/auth';
+  import { createQuery } from '@tanstack/svelte-query';
+  import { type Diagnostic, type Entrypoint } from '$lib/api';
+  import { errorText, queries } from '$lib/queries';
+  import { timeAgo } from '$lib/utils';
 
-  let data = $state<DiagnosticsResponse | null>(null);
+  const diagnosticsQuery = createQuery(queries.diagnostics);
   /** Loaded alongside diagnostics so we can drill down from a candidate to the
    *  entrypoint(s) it produced. Lookup uses both `entrypoint.id` and
    *  `entrypoint.source` since providers attribute differently. */
-  let entrypoints = $state<Entrypoint[]>([]);
-  let error = $state<string | null>(null);
-  let loading = $state(true);
-  let lastRefresh = $state<Date | null>(null);
+  const entrypointsQuery = createQuery(queries.entrypoints);
+  let data = $derived(diagnosticsQuery.data ?? null);
+  let entrypoints = $derived(entrypointsQuery.data ?? []);
+  let error = $derived(errorText(diagnosticsQuery.error ?? entrypointsQuery.error));
+  let loading = $derived(diagnosticsQuery.isPending);
+  let lastRefresh = $derived(
+    diagnosticsQuery.dataUpdatedAt ? new Date(diagnosticsQuery.dataUpdatedAt) : null
+  );
+
+  function refresh() {
+    return Promise.all([diagnosticsQuery.refetch(), entrypointsQuery.refetch()]);
+  }
 
   type SeverityFilter = 'all' | 'error' | 'warn' | 'info';
 
@@ -34,8 +37,6 @@
   let severityFilter = $state<SeverityFilter>(getParam('severity', 'all') as SeverityFilter);
   let codeFilter = $state<string>(getParam('code', 'all'));
   let search = $state<string>(getParam('q', ''));
-
-  let poll: ReturnType<typeof setInterval> | null = null;
 
   /** Push the current filter state back into the URL. `replaceState` keeps
    *  the back button useful (goes to the previous page, not to each filter
@@ -140,42 +141,6 @@
         (ep.candidates ?? []).includes(candidateId)
     );
   }
-
-  async function load(silent = false) {
-    if (!silent) loading = true;
-    try {
-      const [d, eps] = await Promise.all([listDiagnostics(), listEntrypoints()]);
-      data = d;
-      entrypoints = eps;
-      error = null;
-      lastRefresh = new Date();
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      loading = false;
-    }
-  }
-
-  onMount(() => {
-    if (!isAuthenticated()) {
-      goto('./login');
-      return;
-    }
-    void load();
-    poll = setInterval(() => void load(true), 5000);
-  });
-
-  onDestroy(() => {
-    if (poll) clearInterval(poll);
-  });
-
-  function timeAgo(d: Date | null): string {
-    if (!d) return '';
-    const s = Math.floor((Date.now() - d.getTime()) / 1000);
-    if (s < 5) return 'just now';
-    if (s < 60) return `${s}s ago`;
-    return `${Math.floor(s / 60)}m ago`;
-  }
 </script>
 
 <header class="page-header">
@@ -187,7 +152,7 @@
     {#if lastRefresh}
       <span class="refresh-meta">updated {timeAgo(lastRefresh)}</span>
     {/if}
-    <button class="btn-secondary" onclick={() => load()} disabled={loading}>
+    <button class="btn-secondary" onclick={refresh} disabled={loading}>
       {loading ? 'loading…' : 'Refresh'}
     </button>
   </div>

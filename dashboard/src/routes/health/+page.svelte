@@ -1,50 +1,17 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
-  import { health, getBaseUrl } from '$lib/api';
+  import { createQuery } from '@tanstack/svelte-query';
+  import { getBaseUrl } from '$lib/api';
+  import { errorText, queries } from '$lib/queries';
+  import { lastAnswer, timeAgo } from '$lib/utils';
 
   type Status = 'pending' | 'ok' | 'fail';
 
-  let status = $state<Status>('pending');
-  let payload = $state<unknown>(null);
-  let errorMsg = $state<string | null>(null);
-  let lastCheck = $state<Date | null>(null);
-  let latencyMs = $state<number | null>(null);
-
-  let poll: ReturnType<typeof setInterval> | null = null;
-
-  async function check() {
-    const started = performance.now();
-    try {
-      payload = await health();
-      latencyMs = Math.round(performance.now() - started);
-      status = 'ok';
-      errorMsg = null;
-    } catch (e) {
-      status = 'fail';
-      latencyMs = null;
-      errorMsg = e instanceof Error ? e.message : String(e);
-      payload = null;
-    } finally {
-      lastCheck = new Date();
-    }
-  }
-
-  onMount(() => {
-    void check();
-    poll = setInterval(() => void check(), 5000);
-  });
-
-  onDestroy(() => {
-    if (poll) clearInterval(poll);
-  });
-
-  function timeAgo(d: Date | null): string {
-    if (!d) return '';
-    const s = Math.floor((Date.now() - d.getTime()) / 1000);
-    if (s < 5) return 'just now';
-    if (s < 60) return `${s}s ago`;
-    return `${Math.floor(s / 60)}m ago`;
-  }
+  const query = createQuery(queries.health);
+  let status = $derived<Status>(query.isError ? 'fail' : query.isPending ? 'pending' : 'ok');
+  let payload = $derived(query.isError ? null : (query.data?.payload ?? null));
+  let latencyMs = $derived(query.isError ? null : (query.data?.latencyMs ?? null));
+  let errorMsg = $derived(errorText(query.error));
+  let lastCheck = $derived(lastAnswer(query));
 </script>
 
 <header class="page-header">
@@ -56,7 +23,7 @@
     {#if lastCheck}
       <span class="refresh-meta">checked {timeAgo(lastCheck)}</span>
     {/if}
-    <button class="btn-secondary" onclick={check} disabled={status === 'pending'}>
+    <button class="btn-secondary" onclick={() => query.refetch()} disabled={status === 'pending'}>
       {status === 'pending' ? 'checking…' : 'Refresh'}
     </button>
   </div>

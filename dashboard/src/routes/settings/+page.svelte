@@ -1,6 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { getBaseUrl, setBaseUrl, health } from '$lib/api';
+  import { resetCache } from '$lib/queries';
+
+  /** Every cached answer came from the previous address: drop them all. */
+  function useBaseUrl(url: string) {
+    setBaseUrl(url);
+    void resetCache();
+  }
 
   let baseUrl = $state('');
   let saved = $state(false);
@@ -12,7 +19,7 @@
   });
 
   function save() {
-    setBaseUrl(baseUrl);
+    useBaseUrl(baseUrl);
     saved = true;
     setTimeout(() => (saved = false), 2000);
   }
@@ -21,7 +28,7 @@
     testStatus = 'pending';
     testMessage = '';
     try {
-      setBaseUrl(baseUrl);
+      useBaseUrl(baseUrl);
       await health();
       testStatus = 'ok';
       testMessage = 'API reachable';

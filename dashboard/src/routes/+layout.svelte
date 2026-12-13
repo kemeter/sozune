@@ -2,15 +2,18 @@
   import '../app.css';
   import { page } from '$app/state';
   import { resolve } from '$app/paths';
-  import { onDestroy, onMount } from 'svelte';
+  import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
+  import { createQuery, setQueryClientContext } from '@tanstack/svelte-query';
   import { clearAuth, identity, isAuthenticated } from '$lib/auth';
-  import { getBaseUrl, getConfig, listDiagnostics } from '$lib/api';
+  import { queries, queryClient, resetCache } from '$lib/queries';
   import { applyTheme, loadTheme, saveTheme, type Theme } from '$lib/theme';
 
   let { children } = $props();
 
   let theme = $state<Theme>('dark');
+
+  setQueryClientContext(queryClient);
 
   function toggleTheme() {
     theme = theme === 'dark' ? 'light' : 'dark';
@@ -32,64 +35,38 @@
     { path: '/settings', label: 'Settings', icon: 'gear' }
   ] as const;
 
-  /** Number of error+warn diagnostics; shown as a badge on the Diagnostics
-   *  nav entry. Polled here so any page benefits from it without each page
-   *  having to fetch it separately. */
-  let diagBadge = $state(0);
-  /** Version of the instance the dashboard talks to, not of the dashboard
-   *  build: the two are the same binary, but this is what is running. */
-  let version = $state<string | null>(null);
-  let poll: ReturnType<typeof setInterval> | null = null;
-
   function isActive(path: string): boolean {
     const current = page.url.pathname.replace(/\/$/, '');
     return current === path || current.startsWith(path + '/');
   }
 
   let onLoginPage = $derived(page.url.pathname.endsWith('/login'));
+  // Pages only render once signed in, so none of them has to guard itself; a
+  // 401 later on is handled by the interceptor in api.ts.
+  let signedIn = $derived(!onLoginPage && isAuthenticated());
 
-  // Badge and version are polled while the shell is shown, from the first
-  // page after sign-in on: the layout is mounted once, often on /login. The
-  // version is re-read every time, so a retry, an upgrade or another API URL
-  // set in Settings shows within one period.
   $effect(() => {
-    if (onLoginPage || !isAuthenticated()) {
-      if (poll) clearInterval(poll);
-      poll = null;
-      version = null;
-      return;
+    if (!onLoginPage && !isAuthenticated()) {
+      goto(resolve('/login'));
     }
-    if (poll) return;
-    refreshShell();
-    poll = setInterval(refreshShell, 5000);
   });
 
-  function refreshShell() {
-    void refreshDiagBadge();
-    void refreshVersion();
-  }
+  // Badge and version are polled while the shell is shown. The diagnostics
+  // page reads the same cache, so the two never poll twice.
+  const diagnostics = createQuery(() => ({ ...queries.diagnostics(), enabled: signedIn }));
+  /** Version of the instance the dashboard talks to, not of the dashboard
+   *  build: the two are the same binary, but this is what is running. */
+  const config = createQuery(() => ({ ...queries.config(), enabled: signedIn }));
 
-  async function refreshVersion() {
-    const from = getBaseUrl();
-    try {
-      const v = await getConfig();
-      // A slow answer from an instance the dashboard has since left is
-      // dropped.
-      if (getBaseUrl() === from) version = v.version;
-    } catch {
-      if (getBaseUrl() === from) version = null;
-    }
-  }
-
-  async function refreshDiagBadge() {
-    try {
-      const r = await listDiagnostics();
-      const all = [...(r.global ?? []), ...r.items.flatMap((i) => i.diagnostics)];
-      diagBadge = all.filter((d) => d.severity === 'error' || d.severity === 'warn').length;
-    } catch {
-      diagBadge = 0;
-    }
-  }
+  /** Number of error+warn diagnostics; shown as a badge on the Diagnostics
+   *  nav entry. */
+  let diagBadge = $derived.by(() => {
+    const r = diagnostics.isError ? undefined : diagnostics.data;
+    if (!r) return 0;
+    const all = [...(r.global ?? []), ...r.items.flatMap((i) => i.diagnostics)];
+    return all.filter((d) => d.severity === 'error' || d.severity === 'warn').length;
+  });
+  let version = $derived(config.isError ? null : (config.data?.version ?? null));
 
   onMount(() => {
     // Apply the persisted (or system-preferred) theme as early as possible
@@ -97,25 +74,23 @@
     theme = loadTheme();
     applyTheme(theme);
 
-    if (!onLoginPage && !isAuthenticated()) {
-      goto(resolve('/login'));
-      return;
-    }
-  });
-
-  onDestroy(() => {
-    if (poll) clearInterval(poll);
+    // Starts the focus and online listeners: polling pauses in a hidden tab
+    // and every query on screen refetches when it comes back.
+    queryClient.mount();
+    return () => queryClient.unmount();
   });
 
   function logout() {
     clearAuth();
+    // The next user must not see this one's cached answers.
+    void resetCache();
     goto(resolve('/login'));
   }
 </script>
 
 {#if onLoginPage}
   {@render children()}
-{:else}
+{:else if signedIn}
   <div class="shell">
     <aside class="sidebar">
       <a class="brand" href={resolve('/')} aria-label="Sōzune dashboard home">
