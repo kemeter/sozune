@@ -20,6 +20,7 @@ log "[17] Sōzune HTTP health check"
 HOST_HCOK="hcok.func-test.localhost"
 HOST_HCBAD="hcbad.func-test.localhost"
 HOST_HCPAIR="hcpair.func-test.localhost"
+HOST_HCLIST="hclist.func-test.localhost"
 HOST_HCPORT="hcport.func-test.localhost"
 NETWORK="${COMPOSE_PROJECT}_default"
 
@@ -56,6 +57,10 @@ docker run -d --rm --name sozune-hcpair-a --hostname hcpair-a \
     -l "sozune.http.hcpair.healthCheck.path=/health" \
     -l "sozune.http.hcpair.healthCheck.interval=2000" \
     -l "sozune.http.hcpair.healthCheck.unhealthyThreshold=2" \
+    -l "sozune.http.hclist.host=$HOST_HCLIST" \
+    -l "sozune.http.hclist.healthCheck.path=/health" \
+    -l "sozune.http.hclist.healthCheck.interval=2000" \
+    -l "sozune.http.hclist.healthCheck.status=2xx,401" \
     -l "sozune.network=$NETWORK" \
     traefik/whoami >/dev/null
 docker run -d --rm --name sozune-hcpair-b --hostname hcpair-b \
@@ -65,6 +70,10 @@ docker run -d --rm --name sozune-hcpair-b --hostname hcpair-b \
     -l "sozune.http.hcpair.healthCheck.path=/health" \
     -l "sozune.http.hcpair.healthCheck.interval=2000" \
     -l "sozune.http.hcpair.healthCheck.unhealthyThreshold=2" \
+    -l "sozune.http.hclist.host=$HOST_HCLIST" \
+    -l "sozune.http.hclist.healthCheck.path=/health" \
+    -l "sozune.http.hclist.healthCheck.interval=2000" \
+    -l "sozune.http.hclist.healthCheck.status=2xx,401" \
     -l "sozune.network=$NETWORK" \
     traefik/whoami >/dev/null
 HCPAIR_B=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NETWORK\").IPAddress}}" sozune-hcpair-b)
@@ -72,7 +81,7 @@ HCPAIR_B=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NETWORK\").I
 # The hostnames serving 6 requests in a row, one per line.
 hcpair_served_by() {
     for _ in 1 2 3 4 5 6; do
-        curl -s --max-time 2 -H "Host: $HOST_HCPAIR" "http://127.0.0.1:$HTTP_PORT/" 2>/dev/null \
+        curl -s --max-time 2 -H "Host: ${1:-$HOST_HCPAIR}" "http://127.0.0.1:$HTTP_PORT/" 2>/dev/null \
             | awk '/^Hostname:/ {print $2}'
     done
 }
@@ -106,7 +115,8 @@ fi
 only_a=false
 for _ in $(seq 1 30); do
     names=$(hcpair_served_by)
-    if [[ -n "$names" ]] && ! grep -qv '^hcpair-a$' <<<"$names"; then
+    list_names=$(hcpair_served_by "$HOST_HCLIST")
+    if [[ -n "$names" && -n "$list_names" ]] && ! grep -qv '^hcpair-a$' <<<"$list_names" && ! grep -qv '^hcpair-a$' <<<"$names"; then
         only_a=true
         break
     fi
@@ -116,6 +126,22 @@ if [[ "$only_a" == "true" ]]; then
     pass "a backend failing its health check leaves the rotation"
 else
     fail "a backend failing its health check still takes requests"
+fi
+
+# Both routes removed b on 503. Only the route accepting 401 should restore it.
+curl -s -o /dev/null --max-time 2 -X POST -d 401 "http://$HCPAIR_B/health" || true
+for _ in $(seq 1 30); do
+    list_names=$(hcpair_served_by "$HOST_HCLIST")
+    if grep -q '^hcpair-b$' <<<"$list_names"; then
+        break
+    fi
+    sleep 1
+done
+names=$(hcpair_served_by)
+if grep -q '^hcpair-b$' <<<"$list_names" && [[ -n "$names" ]] && ! grep -qv '^hcpair-a$' <<<"$names"; then
+    pass "only healthCheck.status=2xx,401 keeps the backend answering 401"
+else
+    fail "expected backend b only on the route accepting 401"
 fi
 
 curl -s -o /dev/null --max-time 2 -X POST -d 200 "http://$HCPAIR_B/health" || true

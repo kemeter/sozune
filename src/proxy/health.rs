@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -57,7 +58,7 @@ pub enum UnhealthyKind {
     Timeout,
     DnsFailure,
     /// HTTP health check reached the backend but it returned an unaccepted
-    /// status code (outside 2xx/3xx, or ≠ the configured `status`).
+    /// status code (outside 2xx/3xx, or outside the configured ranges).
     BadStatus,
     /// HTTP health check failed to get a response (connection/transport error
     /// during the request, as opposed to a refused TCP connect).
@@ -188,8 +189,8 @@ impl HealthChecker {
         let mut running = futures_util::stream::FuturesUnordered::new();
         loop {
             tokio::select! {
-                _ = tick.tick() => {
-                    for (key, probe) in self.start_due_probes() {
+                now = tick.tick() => {
+                    for (key, probe) in self.start_due_probes(now) {
                         running.push(async move {
                             let outcome = self.probe_backend(&probe).await;
                             (key, probe, outcome)
@@ -207,9 +208,8 @@ impl HealthChecker {
     /// forgotten on the way, every tick: their state must not grow
     /// unbounded, nor their verdict outlive them until some other probe is
     /// due.
-    fn start_due_probes(&self) -> Vec<(String, BackendProbe)> {
+    fn start_due_probes(&self, now: tokio::time::Instant) -> Vec<(String, BackendProbe)> {
         let backends = self.collect_backends();
-        let now = tokio::time::Instant::now();
         let mut probes = self.probes.lock().unwrap_or_else(|p| p.into_inner());
         probes.retain(|key, _| backends.contains_key(key));
         self.unhealthy_backends
@@ -219,17 +219,25 @@ impl HealthChecker {
         backends
             .into_iter()
             .filter(|(key, probe)| {
-                let state = probes.entry(key.clone()).or_insert(ProbeState {
-                    next_due: now,
-                    failures: 0,
-                    successes: 0,
-                    in_flight: false,
+                let interval = probe.interval(self.interval);
+                let state = probes.entry(key.clone()).or_insert_with(|| {
+                    // Fixed seed so the same key always gets the same first slot.
+                    let mut hash = DefaultHasher::new();
+                    key.hash(&mut hash);
+                    let offset_ms = hash.finish() % (interval.as_millis() as u64).max(1);
+                    debug!(addr = %probe.addr, offset_ms, "Scheduling first health probe");
+                    ProbeState {
+                        next_due: now + Duration::from_millis(offset_ms),
+                        failures: 0,
+                        successes: 0,
+                        in_flight: false,
+                    }
                 });
                 if state.in_flight || state.next_due > now {
                     return false;
                 }
                 state.in_flight = true;
-                state.next_due = now + probe.interval(self.interval);
+                state.next_due = now + interval;
                 true
             })
             .collect()
@@ -350,7 +358,7 @@ impl HealthChecker {
     }
 
     /// HTTP probe: `GET http://<addr><path>`, over h2c when the backends
-    /// speak it. Healthy when the status is accepted: exactly `hc.status`
+    /// speak it. Healthy when the status is accepted: any range in `hc.status`
     /// when set, else any 2xx/3xx.
     async fn probe_http(
         &self,
@@ -379,16 +387,16 @@ impl HealthChecker {
                 return Err(UnhealthyReason::new(kind, message, now));
             }
         };
-        let accepted = match hc.status {
-            Some(want) => code == want,
+        let accepted = match &hc.status {
+            Some(want) => want.accepts(code),
             None => (200..400).contains(&code),
         };
         if accepted {
             debug!("HTTP health check passed for {} ({})", url, code);
             return Ok(());
         }
-        let expected = match hc.status {
-            Some(want) => want.to_string(),
+        let expected = match &hc.status {
+            Some(want) => want.as_written().to_string(),
             None => "2xx/3xx".to_string(),
         };
         debug!(
@@ -770,7 +778,8 @@ mod tests {
     fn hc(path: &str, status: Option<u16>) -> HealthCheckConfig {
         HealthCheckConfig {
             path: Some(path.to_string()),
-            status,
+            status: status
+                .map(|code| crate::model::HealthStatuses::parse(&code.to_string()).unwrap()),
             timeout_ms: None,
             interval_ms: None,
             port: None,
@@ -901,31 +910,87 @@ mod tests {
         )
     }
 
+    fn first_run(checker: &HealthChecker) -> (tokio::time::Instant, Vec<(String, BackendProbe)>) {
+        let start = tokio::time::Instant::now();
+        let started = checker.start_due_probes(start);
+        if !started.is_empty() {
+            return (start, started);
+        }
+        let due = checker
+            .probes
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .next_due;
+        (due, checker.start_due_probes(due))
+    }
+
+    #[test]
+    fn first_probes_spread_reproducibly_over_the_configured_interval() {
+        let start = tokio::time::Instant::now();
+        let schedule = || {
+            let checker = one_route_checker();
+            let mut check = hc("/health", None);
+            check.interval_ms = Some(5000);
+            {
+                let mut routes = checker.storage.write().unwrap();
+                let route = routes.get_mut("web").unwrap();
+                route.config.health_check = Some(check);
+                route.backends = (1..=200)
+                    .map(|i| Backend::new(format!("10.0.0.{i}"), 80))
+                    .collect();
+            }
+            let mut slots = Vec::new();
+            for second in 0..=5 {
+                for (key, _) in checker.start_due_probes(start + Duration::from_secs(second)) {
+                    slots.push((key, second));
+                }
+            }
+            slots.sort();
+            slots
+        };
+        let slots = schedule();
+        assert_eq!(slots.len(), 200);
+        assert_eq!(slots, schedule());
+        for second in 1..=5 {
+            assert!(slots.iter().any(|(_, slot)| *slot == second));
+        }
+    }
+
     /// A probe still running is not started again, however slow it is; once
     /// it answers, it is due again after its interval.
     #[tokio::test]
     async fn a_running_probe_is_not_started_again() {
         let checker = one_route_checker();
 
-        let started = checker.start_due_probes();
+        let (now, started) = first_run(&checker);
         assert_eq!(started.len(), 1);
-        assert!(checker.start_due_probes().is_empty(), "still running");
+        assert!(checker.start_due_probes(now).is_empty(), "still running");
 
         let (key, probe) = &started[0];
         checker.take_outcome(key, probe, Ok(())).await;
         assert!(
-            checker.start_due_probes().is_empty(),
+            checker.start_due_probes(now).is_empty(),
             "not due before its interval"
         );
+        let next = now + checker.interval;
+        assert!(
+            checker
+                .start_due_probes(next - Duration::from_millis(1))
+                .is_empty()
+        );
+        assert_eq!(checker.start_due_probes(next).len(), 1);
     }
 
     /// A backend that left while its probe ran leaves no verdict behind.
     #[tokio::test]
     async fn the_result_of_a_departed_backend_is_dropped() {
         let checker = one_route_checker();
-        let started = checker.start_due_probes();
+        let (now, started) = first_run(&checker);
         checker.storage.write().unwrap().clear();
-        assert!(checker.start_due_probes().is_empty());
+        assert!(checker.start_due_probes(now).is_empty());
 
         let (key, probe) = &started[0];
         checker
@@ -1328,6 +1393,35 @@ mod tests {
             .await;
         let reason = r.expect_err("503 must be unhealthy");
         assert_eq!(reason.kind, UnhealthyKind::BadStatus);
+    }
+
+    #[tokio::test]
+    async fn http_probe_accepts_only_the_listed_statuses() {
+        for (raw, code, accepted) in [
+            ("200-399", 200, true),
+            ("200-399", 399, true),
+            ("200-399", 400, false),
+            ("2xx", 204, true),
+            ("2xx", 302, false),
+            ("any", 503, true),
+            ("2xx,401", 401, true),
+            ("2xx,401", 204, true),
+            ("2xx,401", 403, false),
+        ] {
+            let addr = spawn_http(code).await;
+            let mut check = hc("/health", None);
+            check.status = Some(crate::model::HealthStatuses::parse(raw).unwrap());
+            let result = checker().probe_backend(&http_probe(&addr, check)).await;
+            assert_eq!(
+                result.map_err(|reason| reason.kind),
+                if accepted {
+                    Ok(())
+                } else {
+                    Err(UnhealthyKind::BadStatus)
+                },
+                "{raw} against {code}"
+            );
+        }
     }
 
     #[tokio::test]

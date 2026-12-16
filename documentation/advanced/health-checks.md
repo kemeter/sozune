@@ -8,6 +8,8 @@ Sōzune actively probes every backend in the background, takes the unhealthy one
 
 Every **10 seconds** by default, Sōzune probes each backend. Without a health-check path this is a **TCP connect** to `<backend-host>:<backend-port>` with a **5-second timeout**; declaring a path upgrades it to an **HTTP probe** (see below). The interval, the timeout, the port and how many probes it takes to change a backend's status can be set per route — see [Settings](#settings).
 
+New backends enter rotation immediately. Sōzune spreads their first probes over one interval using a deterministic offset for each backend and check. Later probes use the configured interval, with one-second scheduling precision.
+
 | Result | Action |
 |---|---|
 | TCP connect succeeds (TCP mode) | Backend marked healthy |
@@ -57,7 +59,7 @@ A bare TCP connect only proves the port is open — a backend that accepts conne
 ```yaml
 labels:
   - "sozune.http.api.healthCheck.path=/health"     # enables the HTTP probe
-  - "sozune.http.api.healthCheck.status=200"       # optional: exact status required
+  - "sozune.http.api.healthCheck.status=2xx,401"   # accept success or an authentication challenge
   - "sozune.http.api.healthCheck.timeout=2000"     # optional: per-check timeout (ms)
   - "sozune.http.api.healthCheck.headers.Authorization=Bearer s3cr3t"  # optional: request header
 ```
@@ -65,9 +67,11 @@ labels:
 | Label | Description |
 |---|---|
 | `healthCheck.path` | Request path. Presence enables the HTTP probe. A leading `/` is added if missing. |
-| `healthCheck.status` | Exact status code required for "healthy". **Omit to accept any `2xx`/`3xx`**. |
+| `healthCheck.status` | Comma-separated codes (`200`), inclusive ranges (`200-399`), classes (`1xx` through `5xx`) or `any` (100–599). A match on any item is healthy. **Omit to accept any `2xx`/`3xx`**. |
 | `healthCheck.timeout` | Per-check request timeout in milliseconds. Falls back to the global 5s when unset — useful for a deliberately slow `/health`. |
 | `healthCheck.headers.<Name>` | A request header the probe sends, e.g. `Authorization` for a protected `/health`. One label per header. The API shows its name, never its value. (since 0.16) |
+
+In YAML, `health_check.status` accepts an integer such as `204` or a string such as `"2xx,401"`. If any item is invalid or empty, Sōzune emits `W021` and uses the default for the whole list.
 
 The probe sends `GET http://<backend-host>:<port><path>`, `<port>` being `healthCheck.port` or the backend's, and does **not** follow redirects (a `3xx` is judged as-is). A backend that fails the status check is marked unhealthy with kind `bad_status`; a transport failure is `http_error`. Both surface in `GET /entrypoints` and the dashboard like any other failure reason.
 
@@ -107,7 +111,6 @@ A backend that stops answering is also left out without one, from the requests i
 
 ## What it does not do
 
-- **No status ranges.** `healthCheck.status` accepts one exact code; without it, any `2xx`/`3xx` is healthy.
 - **No custom method / HTTPS** on the HTTP probe yet: it is a plain `GET`.
 
 ## Combined with Docker

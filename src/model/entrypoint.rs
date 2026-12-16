@@ -711,12 +711,85 @@ pub enum LoadBalancer {
     Maglev,
 }
 
+/// Accepted HTTP statuses, parsed once when loading the check into inclusive
+/// ranges. The configured form is kept so the API returns what was written:
+/// a single code as an integer (`200`), anything else as its list (`"2xx,401"`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealthStatuses {
+    ranges: Vec<std::ops::RangeInclusive<u16>>,
+    source: String,
+}
+
+impl HealthStatuses {
+    pub fn parse(raw: &str) -> Result<Self, &'static str> {
+        let items: Vec<&str> = raw.split(',').map(str::trim).collect();
+        let ranges = items
+            .iter()
+            .map(|item| {
+                let range = sozu_command_lib::config::parse_http_status_range(item)?;
+                // Sōzu validates both bounds against 100..=599.
+                Ok(range.start as u16..=range.end as u16)
+            })
+            .collect::<Result<_, &'static str>>()?;
+        Ok(Self {
+            ranges,
+            source: items.join(","),
+        })
+    }
+
+    pub fn accepts(&self, code: u16) -> bool {
+        self.ranges.iter().any(|range| range.contains(&code))
+    }
+
+    /// The statuses as configured (`200`, `2xx,401`), for messages.
+    pub fn as_written(&self) -> &str {
+        &self.source
+    }
+
+    pub fn ranges(&self) -> Vec<String> {
+        self.ranges
+            .iter()
+            .map(|r| format!("{}-{}", r.start(), r.end()))
+            .collect()
+    }
+}
+
+impl Serialize for HealthStatuses {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.source.parse::<u16>() {
+            Ok(code) => serializer.serialize_u16(code),
+            Err(_) => serializer.serialize_str(&self.source),
+        }
+    }
+}
+
+fn deserialize_health_status<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<HealthStatuses>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        Code(i64),
+        List(String),
+        Ranges(Vec<String>),
+    }
+    let raw = match Option::<Input>::deserialize(deserializer)? {
+        None => return Ok(None),
+        Some(Input::Code(code)) => code.to_string(),
+        Some(Input::List(list)) => list,
+        Some(Input::Ranges(ranges)) => ranges.join(","),
+    };
+    HealthStatuses::parse(&raw).map(Some).map_err(|error| {
+        serde::de::Error::custom(format!("invalid health_check.status {raw:?}: {error}"))
+    })
+}
+
 /// Health-check parameters for an entrypoint's backends.
 ///
 /// With a `path`, the health checker sends `GET <path>` to each backend (over
 /// plain HTTP) and considers it healthy when the response status is accepted:
-/// with `status = None`, any `2xx`/`3xx` (the Traefik default); with
-/// `status = Some(code)`, only that exact code. Without one, it checks that the
+/// any configured range or, by default, any `2xx`/`3xx`.
+/// Without a path, it checks that the
 /// backend accepts a TCP connection. With `grpc`, it calls the gRPC health
 /// service instead.
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
@@ -725,9 +798,9 @@ pub struct HealthCheckConfig {
     /// TCP connect.
     #[serde(default)]
     pub path: Option<String>,
-    /// Exact status code required for "healthy". `None` accepts any 2xx/3xx.
-    #[serde(default)]
-    pub status: Option<u16>,
+    /// Accepted HTTP statuses. `None` accepts any 2xx/3xx.
+    #[serde(default, deserialize_with = "deserialize_health_status")]
+    pub status: Option<HealthStatuses>,
     /// Per-check timeout in milliseconds. `None` falls back to the checker's
     /// default (5s). Lets a deliberately slow `/health` endpoint avoid being
     /// marked down at the default cutoff.
@@ -1088,6 +1161,49 @@ pub fn validate_sni(raw: &str) -> Result<String, SniRejection> {
         return Err(SniRejection::EmptyLabel);
     }
     Ok(raw.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod health_status_tests {
+    use super::*;
+
+    #[test]
+    fn yaml_status_accepts_codes_and_lists_and_round_trips_in_its_written_form() {
+        for (raw, expected) in [
+            ("204", serde_json::json!(204)),
+            ("'204'", serde_json::json!(204)),
+            ("'2xx, 401,500-503'", serde_json::json!("2xx,401,500-503")),
+            ("any", serde_json::json!("any")),
+            ("['2xx', '401']", serde_json::json!("2xx,401")),
+        ] {
+            let check: HealthCheckConfig =
+                serde_yaml::from_str(&format!("path: /health\nstatus: {raw}")).unwrap();
+            let json = serde_json::to_value(&check).unwrap();
+            assert_eq!(json["status"], expected);
+            assert_eq!(
+                serde_json::from_value::<HealthCheckConfig>(json).unwrap(),
+                check
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_yaml_status_is_rejected() {
+        for raw in ["'401,600'", "999", "'6xx'", "''", "'2xx,'"] {
+            assert!(
+                serde_yaml::from_str::<HealthCheckConfig>(&format!("status: {raw}")).is_err(),
+                "{raw} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn status_ranges_are_parsed_from_every_form() {
+        let check: HealthCheckConfig = serde_yaml::from_str("status: '2xx, 401'").unwrap();
+        let status = check.status.unwrap();
+        assert_eq!(status.ranges(), ["200-299", "401-401"]);
+        assert_eq!(status.as_written(), "2xx,401");
+    }
 }
 
 #[cfg(test)]
