@@ -45,6 +45,7 @@ pub(super) fn register_acme_challenge_cluster(
         sticky_id: None,
         backup: None,
         unix_path: None,
+        max_connections: None,
     };
 
     send_to_worker(

@@ -854,6 +854,15 @@ fn frontend_answer(
                 ),
             ));
         }
+        RedirectPolicy::Answer => {
+            // Sozune never sets this policy: the status lives in the answer
+            // template, which the decision does not carry.
+            return Some((
+                Outcome::Rejected,
+                None,
+                format!("route `{}` answers with a custom response", entrypoint.name),
+            ));
+        }
         RedirectPolicy::Forward => {}
     }
     if crate::proxy::sozu::redirects_to_https(&entrypoint.config)

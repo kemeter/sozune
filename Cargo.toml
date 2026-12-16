@@ -21,8 +21,8 @@ regex-syntax = "0.8"
 # Already in the tree through url; declared directly to decode the query of a
 # request before comparing it to a route's query conditions.
 percent-encoding = "2"
-sozu-command-lib = "2.3.8"
-sozu-lib = "2.3.8"
+sozu-command-lib = { git = "https://github.com/sozu-proxy/sozu", branch = "main" }
+sozu-lib = { git = "https://github.com/sozu-proxy/sozu", branch = "main" }
 anyhow = "1.0.99"
 bollard = "0.21"
 async-trait = "0.1.89"

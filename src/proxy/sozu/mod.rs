@@ -2954,6 +2954,7 @@ fn configure_http_entrypoint(
             sticky_id: None,
             backup: None,
             unix_path: None,
+            max_connections: None,
         };
 
         let mut rejected = 0usize;
@@ -3004,6 +3005,7 @@ fn configure_http_entrypoint(
                 sticky_id: None,
                 backup,
                 unix_path: None,
+                max_connections: None,
             };
 
             debug!("Adding backend {}: {}", backend.backend_id, backend_entry);
@@ -3184,6 +3186,7 @@ fn configure_tcp_entrypoint(
             sticky_id: None,
             backup,
             unix_path: None,
+            max_connections: None,
         };
         if let Err(e) = send_to_worker(
             channel,
@@ -3333,6 +3336,7 @@ fn configure_udp_entrypoint(
             sticky_id: None,
             backup,
             unix_path: None,
+            max_connections: None,
         };
         if let Err(e) = send_to_worker(
             channel,
@@ -3619,6 +3623,7 @@ fn add_backends(
             sticky_id: None,
             backup,
             unix_path: None,
+            max_connections: None,
         };
         if let Err(e) = send_to_worker(
             command_channel,
@@ -4253,6 +4258,7 @@ fn l4_diff_backends_in_place(
             sticky_id: None,
             backup,
             unix_path: None,
+            max_connections: None,
         };
         if let Err(e) = send_to_worker(
             channel,
