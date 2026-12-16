@@ -546,12 +546,12 @@ The canonical shape of an entrypoint as returned by `GET /entrypoints`, `GET /en
 
 `average` is requests per second; `burst` is the bucket size. `burst < average` disables the burst window.
 
-`health_check` (how the backends are probed; see [Health checks](/documentation/advanced/health-checks)):
+`health_check` controls how backends are probed. `status` is an integer for a single code, or a [health check status list](/documentation/advanced/health-checks#http-health-checks) such as `"2xx,401"`; responses return it as it was written. An invalid `status` is rejected.
 
 ```jsonc
 {
   "path": "/health",                    // HTTP probe; null = TCP connect
-  "status": null,                       // exact status accepted; null = any 2xx/3xx
+  "status": "2xx,401",                  // 200, or a list of codes/ranges/classes; null = any 2xx/3xx
   "timeout_ms": null,                   // default 5000
   "interval_ms": null,                  // default 10000
   "port": null,                         // probe port; null = the backend's

@@ -1,7 +1,7 @@
 use crate::labels::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::model::{
     CircuitBreakerConfig, EntrypointAcmeConfig, GrpcHealthCheck, GrpcWebConfig, HealthCheckConfig,
-    LoadBalancer, RetryConfig, SniRejection,
+    HealthStatuses, LoadBalancer, RetryConfig, SniRejection,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -209,7 +209,7 @@ pub fn parse_acme(labels: &HashMap<String, String>, prefix: &str) -> Option<Entr
 /// Parse the health-check labels (`<prefix>healthCheck.*`):
 ///
 /// - `path`: enables the HTTP probe. A leading `/` is added if missing.
-/// - `status`: exact status code the HTTP probe accepts; any 2xx/3xx without.
+/// - `status`: comma-separated HTTP status ranges; any 2xx/3xx without.
 /// - `timeout`: per-probe timeout, in milliseconds.
 /// - `interval`: milliseconds between two probes.
 /// - `port`: port the probe dials instead of the backend's.
@@ -297,15 +297,15 @@ pub fn parse_health_check(
         path = None;
     }
 
-    let status = value("status").and_then(|raw| match raw.parse::<u16>() {
-        Ok(code) if (100..=599).contains(&code) => Some(code),
-        _ => {
+    let status = labels.get(&key("status")).and_then(|raw| match HealthStatuses::parse(raw) {
+        Ok(status) => Some(status),
+        Err(hint) => {
             invalid(
                 diagnostics,
                 "status",
                 raw,
-                "healthCheck.status is not a valid HTTP status code; falling back to the 2xx/3xx default",
-                "expected an integer between 100 and 599, e.g. 200",
+                "healthCheck.status contains an invalid HTTP status range; falling back to the 2xx/3xx default",
+                hint,
             );
             None
         }
@@ -1058,7 +1058,7 @@ mod tests {
             &mut d,
         )
         .unwrap();
-        assert_eq!(hc.status, Some(204));
+        assert_eq!(hc.status.unwrap().ranges(), ["204-204"]);
         assert_eq!(hc.timeout_ms, Some(2000));
         assert!(d.is_empty());
     }
@@ -1142,18 +1142,30 @@ mod tests {
 
     #[test]
     fn health_check_invalid_status_warns_and_defaults() {
-        let mut d = Vec::new();
-        let hc = parse_health_check(
-            &labels(&[
-                ("sozune.http.web.healthCheck.path", "/health"),
-                ("sozune.http.web.healthCheck.status", "999"),
-            ]),
-            "sozune.http.web.",
-            &mut d,
-        )
-        .unwrap();
-        assert_eq!(hc.status, None);
-        assert_eq!(d[0].code, DiagnosticCode::W021InvalidHealthCheck);
+        for raw in [
+            "99",
+            "600",
+            "399-200",
+            "6xx",
+            "",
+            "2xx,",
+            ",401",
+            "200, ,401",
+            "200,nope",
+        ] {
+            let mut d = Vec::new();
+            let hc = parse_health_check(
+                &labels(&[
+                    ("sozune.http.web.healthCheck.path", "/health"),
+                    ("sozune.http.web.healthCheck.status", raw),
+                ]),
+                "sozune.http.web.",
+                &mut d,
+            )
+            .unwrap();
+            assert_eq!(hc.status, None);
+            assert_eq!(d[0].code, DiagnosticCode::W021InvalidHealthCheck);
+        }
     }
 
     #[test]

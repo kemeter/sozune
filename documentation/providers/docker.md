@@ -82,7 +82,7 @@ There is no label or flag to opt out: declaring a `HEALTHCHECK` is itself the op
 | Label | Reference |
 |---|---|
 | `sozune.http.<svc>.healthCheck.path` | [Health checks](/documentation/advanced/health-checks#http-health-checks) — probe path; enables the HTTP probe |
-| `sozune.http.<svc>.healthCheck.status` | [Health checks](/documentation/advanced/health-checks#http-health-checks) — exact status required (default: any `2xx`/`3xx`) |
+| `sozune.http.<svc>.healthCheck.status` | [Health checks](/documentation/advanced/health-checks#http-health-checks) — accepted codes, ranges or classes such as `2xx,401`, or `any` (default: any `2xx`/`3xx`) |
 | `sozune.http.<svc>.healthCheck.timeout` | [Health checks](/documentation/advanced/health-checks#settings) — per-probe timeout, in milliseconds |
 | `sozune.http.<svc>.healthCheck.interval` | [Health checks](/documentation/advanced/health-checks#settings) — milliseconds between probes (since 0.16) |
 | `sozune.http.<svc>.healthCheck.port` | [Health checks](/documentation/advanced/health-checks#settings) — port to probe instead of the backend's (since 0.16) |

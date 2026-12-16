@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Health checks
+
+- [HTTP health checks](documentation/advanced/health-checks.md) accept comma-separated codes, ranges, classes and `any` in `healthCheck.status`, for example `2xx,401`. A single code such as `200` is still accepted and returned as an integer.
+- First probes are spread over one interval to avoid bursts when many backends appear together.
+
 ### Middleware
 
 - `replacePath` and `replacePathRegex` change the path the backend receives: replace it whole, or rewrite where a regex matches (`replacePathRegex.regex` + `replacePathRegex.replacement`, `$1` for its groups). The query is kept and the original path is sent in `X-Replaced-Path`. See [Replace path](documentation/middleware/replace-path.md).
