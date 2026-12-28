@@ -730,7 +730,7 @@ services:
 
   # Key-value providers (51-kv-providers.sh): svc-etcd above and svc-redis
   # hold routes whose servers are the two whoami below, which carry no
-  # label. svc-valkey is read by `sozune validate`.
+  # label. svc-valkey is read by sozune validate.
   svc-redis:
     image: redis:7-alpine
 
