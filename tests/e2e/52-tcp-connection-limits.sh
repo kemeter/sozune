@@ -12,6 +12,9 @@ else
     fail "TCP listener on $TCP_LIMITED_PORT did not open"
 fi
 
+# The probe above holds the only share until the proxy has closed it.
+sleep 0.5
+
 # Hold one connection open and make sure it is served.
 exec 7<>"/dev/tcp/127.0.0.1/$TCP_LIMITED_PORT"
 printf 'held\n' >&7
