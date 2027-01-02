@@ -188,6 +188,9 @@ server:
   address: "tcp://0.0.0.0:9091/"
 log:
   level: warn
+# The suite must not depend on the host clock or on reaching an NTP server.
+ntp:
+  disable_startup_check: true
 identity_validation:
   reset_password:
     jwt_secret: a_very_long_jwt_secret_at_least_64_characters_long_blah_blah_blah_blah
