@@ -1204,7 +1204,10 @@ fn bundled_roots_client() -> hyper_util::client::legacy::Client<
     hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
     instant_acme::BodyWrapper<bytes::Bytes>,
 > {
-    let tls = rustls::ClientConfig::builder()
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default TLS versions")
         .with_root_certificates(crate::util::http_client::bundled_root_store())
         .with_no_client_auth();
     let connector = hyper_rustls::HttpsConnectorBuilder::new()

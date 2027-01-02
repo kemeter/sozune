@@ -835,6 +835,8 @@ fn frontend_answer(
     match decision.redirect {
         RedirectPolicy::Permanent => return redirect(301),
         RedirectPolicy::Found => return redirect(302),
+        RedirectPolicy::SeeOther => return redirect(303),
+        RedirectPolicy::TemporaryRedirect => return redirect(307),
         RedirectPolicy::PermanentRedirect => return redirect(308),
         RedirectPolicy::Unauthorized => {
             return Some((

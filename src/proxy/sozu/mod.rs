@@ -4850,6 +4850,58 @@ mod tests {
         thread::sleep(Duration::from_millis(300));
     }
 
+    /// A route that leaves and comes back, as on a container restart: the
+    /// worker must drop it for real on the way out, or it refuses it as a
+    /// duplicate on the way in.
+    #[test]
+    fn a_removed_frontend_can_be_added_again() {
+        fn cycle(
+            command: &mut Channel<WorkerRequest, WorkerResponse>,
+            address: SocketAddress,
+            add: fn(RequestHttpFrontend) -> RequestType,
+            remove: fn(RequestHttpFrontend) -> RequestType,
+        ) {
+            let front = RequestHttpFrontend {
+                cluster_id: Some("web".to_string()),
+                address,
+                hostname: "web.example.com".to_string(),
+                path: sozu_command_lib::proto::command::PathRule::prefix("/".to_string()),
+                position: RulePosition::Pre as i32,
+                ..Default::default()
+            };
+            for round in 0..2 {
+                send_to_worker(command, format!("add-{round}"), add(front.clone())).unwrap();
+                send_to_worker(command, format!("remove-{round}"), remove(front.clone())).unwrap();
+            }
+        }
+
+        let address = SocketAddress::new_v4(127, 0, 0, 1, pick_loopback_port().unwrap());
+        let listener = ListenerBuilder::new_http(address).to_http(None).unwrap();
+        let (mut command, proxy) = Channel::generate(1000, 1_000_000).unwrap();
+        thread::spawn(move || worker::start_http_worker(listener, proxy, 100, 16384));
+        wait_for_worker_ready(&mut command, "http", Duration::from_secs(5)).unwrap();
+        cycle(
+            &mut command,
+            address,
+            RequestType::add_http_frontend,
+            RequestType::remove_http_frontend,
+        );
+        stop_worker(&mut command, "http");
+
+        let address = SocketAddress::new_v4(127, 0, 0, 1, pick_loopback_port().unwrap());
+        let listener = ListenerBuilder::new_https(address).to_tls(None).unwrap();
+        let (mut command, proxy) = Channel::generate(1000, 1_000_000).unwrap();
+        thread::spawn(move || worker::start_https_worker(listener, proxy, 100, 16384));
+        wait_for_worker_ready(&mut command, "https", Duration::from_secs(5)).unwrap();
+        cycle(
+            &mut command,
+            address,
+            RequestType::add_https_frontend,
+            RequestType::remove_https_frontend,
+        );
+        stop_worker(&mut command, "https");
+    }
+
     /// A worker whose command channel holds an answer we never read sees
     /// the channel's closing as an error, not a close, and keeps running: told
     /// to stop, it stops all the same.
